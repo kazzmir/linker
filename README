@@ -1,0 +1,5 @@
+Simple linker in Go
+
+This program should be similar to ld, gold, and others in that it can construct a binary given a set of object files.
+
+Goal 1: create an ELF for linux/x86_64 from a basic C file compiled to a .o with gcc
