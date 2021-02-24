@@ -41,6 +41,10 @@ func link(arguments LinkerArguments) error {
         }
 
         log.Printf("%v:", path)
+        log.Printf(" Class: %v", elfFile.Class)
+        log.Printf(" Machine: %v", elfFile.Machine)
+        log.Printf(" Type: %v", elfFile.Type)
+        log.Printf(" Entry: 0x%x", elfFile.Entry)
         dynamicSymbols, err := elfFile.DynamicSymbols()
         if err != nil {
             log.Printf(" Could not get dynamic symbols: %v", err)
@@ -52,7 +56,10 @@ func link(arguments LinkerArguments) error {
         if err != nil {
             log.Printf(" Could not get symbols: %v", err)
         } else {
-            log.Printf(" Symbols: %v", symbols)
+            log.Printf(" Symbols")
+            for _, symbol := range symbols {
+                log.Printf("  name=%v section=%v size=%v value=%v", symbol.Name, symbol.Section, symbol.Size, symbol.Value)
+            }
         }
     }
 
