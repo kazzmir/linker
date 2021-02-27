@@ -186,5 +186,24 @@ func Write(file *goelf.File, writer io.Writer) error {
         return err
     }
 
+    var headerSize uint16 = 64
+    if !is64BitElf(file) {
+        headerSize = 52
+    }
+    err = write16(writer, endian, headerSize)
+    if err != nil {
+        return err
+    }
+
+    err = write16(writer, endian, uint16(programHeaderSize))
+    if err != nil {
+        return err
+    }
+
+    err = write16(writer, endian, uint16(len(file.Progs)))
+    if err != nil {
+        return err
+    }
+
     return nil
 }
