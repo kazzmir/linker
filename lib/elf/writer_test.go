@@ -66,6 +66,6 @@ func TestSimple(testing *testing.T){
 
     byteDifference := compareBytes(originalData, writtenData)
     if byteDifference != -1 {
-        testing.Fatalf("%v and %v differ at byte %v", objectFileOriginal, "test.o", byteDifference)
+        testing.Fatalf("%v and %v differ at byte 0x%x", objectFileOriginal, "test.o", byteDifference)
     }
 }
