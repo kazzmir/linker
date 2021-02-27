@@ -1,4 +1,4 @@
-.PHONY: linker
+.PHONY: linker test
 
 linker:
 	go build ./cmd/linker
