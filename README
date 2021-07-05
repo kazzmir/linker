@@ -21,3 +21,7 @@ There are a bunch of sections in ELF and I know what a couple of them are for, s
 I've looked at linker scripts for ld before and changed them in various small ways, but I don't have a thorough understanding of how they work.
 
 Lastly, there are sections in an object file but probably there are new sections the linker must write in order to create a valid executable.
+
+July 4th , 2021:
+  $ ld x.o -m elf_i386 -Ttext=0x8000 -o x
+  will put the text section at 0x8000 in virtual memory, and the entry point also at 0x8000 if _start is the first symbol in the text section. without passing -Ttext to gnu ld the default address for the text section is 0x08049000. How was this address chosen by ld? I wonder if it matters what the address is.
