@@ -49,18 +49,34 @@ func link(arguments LinkerArguments) error {
         if err != nil {
             log.Printf(" Could not get dynamic symbols: %v", err)
         } else {
-            log.Printf(" Dynamic symbols: %v", dynamicSymbols)
+			log.Printf(" Dynamic symbols:\n")
+			for _, symbol := range dynamicSymbols {
+                log.Printf("  name=%v section=%v size=%v value=%v", symbol.Name, symbol.Section, symbol.Size, symbol.Value)
+			}
         }
 
         symbols, err := elfFile.Symbols()
         if err != nil {
             log.Printf(" Could not get symbols: %v", err)
         } else {
-            log.Printf(" Symbols")
+			log.Printf(" Symbols:")
             for _, symbol := range symbols {
                 log.Printf("  name=%v section=%v size=%v value=%v", symbol.Name, symbol.Section, symbol.Size, symbol.Value)
             }
         }
+
+		for _, section := range elfFile.Sections {
+			log.Printf(" Section %v\n", section.Name)
+			log.Printf("   type=%v flags=%v address=%v offset=%v size=%v link=%v info=%v align=%v\n",
+				section.Type, section.Flags, section.Addr, section.Offset, section.Size, section.Link,
+				section.Info, section.Addralign)
+		}
+
+		for _, program := range elfFile.Progs {
+			log.Printf(" Program header:\n")
+			log.Printf("   type=%v flags=%v offset=%v virtual address=%v physical address=%v file size=%v memory size=%v align=%v\n",
+				program.Type, program.Flags, program.Off, program.Vaddr, program.Paddr, program.Filesz, program.Memsz, program.Align)
+		}
     }
 
     return nil
