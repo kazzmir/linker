@@ -12,17 +12,18 @@ func compareBytes(a []byte, b[]byte) int {
     a_len := len(a)
     b_len := len(b)
 
+    for i := 0; i < a_len; i++ {
+        if a[i] != b[i] {
+            return i
+        }
+    }
+
+    /* all the bytes match, so return the last existing byte */
     if a_len != b_len {
         if a_len < b_len {
             return a_len
         }
         return b_len
-    }
-
-    for i := 0; i < a_len; i++ {
-        if a[i] != b[i] {
-            return i
-        }
     }
 
     return -1

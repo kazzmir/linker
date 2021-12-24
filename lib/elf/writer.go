@@ -36,10 +36,10 @@ func writePointer(writer io.Writer, endian binary.ByteOrder, is64 bool, value ui
     var data []byte
     if is64 {
         data = make([]byte, 8)
-        endian.PutUint32(data, uint32(value))
+        endian.PutUint64(data, value)
     } else {
         data = make([]byte, 4)
-        endian.PutUint64(data, uint64(value))
+        endian.PutUint32(data, uint32(value))
     }
 
     _, err := writer.Write(data)
@@ -88,7 +88,21 @@ func findNameSection(file *goelf.File) (int, error) {
     return 0, errors.New("Could not find the name section")
 }
 
-func Write(file *goelf.File, writer io.Writer) error {
+/* byte offset immediately after the last section */
+func lastSection(file *goelf.File) uint64 {
+    var last uint64
+
+    for _, section := range file.Sections {
+        end := section.Size + section.Offset + section.Addralign
+        if end > last {
+            last = end
+        }
+    }
+
+    return last
+}
+
+func writeElfHeader(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
     _, err := writer.Write([]byte(goelf.ELFMAG))
     if err != nil {
         return err
@@ -128,16 +142,6 @@ func Write(file *goelf.File, writer io.Writer) error {
             if err != nil {
                 return err
             }
-    }
-
-    var endian binary.ByteOrder
-    endian = &binary.LittleEndian
-
-    switch file.Data {
-        case goelf.ELFDATA2LSB:
-            endian = &binary.LittleEndian
-        case goelf.ELFDATA2MSB:
-            endian = &binary.BigEndian
     }
 
     switch file.Version {
@@ -198,9 +202,18 @@ func Write(file *goelf.File, writer io.Writer) error {
         headerStart = 0x34
     }
 
-    err = writePointer(writer, endian, is64BitElf(file), headerStart)
-    if err != nil {
-        return err
+
+    /* if there are no programs then write offset 0 for the start of the program headers */
+    if len(file.Progs) == 0 {
+        err = writePointer(writer, endian, is64BitElf(file), 0)
+        if err != nil {
+            return err
+        }
+    } else {
+        err = writePointer(writer, endian, is64BitElf(file), headerStart)
+        if err != nil {
+            return err
+        }
     }
 
     var programHeaderSize byte
@@ -211,8 +224,14 @@ func Write(file *goelf.File, writer io.Writer) error {
         programHeaderSize = 0x20
     }
 
-    programHeaderTotalSize := len(file.Progs) * int(programHeaderSize)
-    var sectionStart uint64 = headerStart + uint64(programHeaderTotalSize)
+    sectionHeaderSize := 0x40
+    if !is64BitElf(file) {
+        sectionHeaderSize = 0x28
+    }
+
+    // programHeaderTotalSize := len(file.Progs) * int(programHeaderSize)
+    /* put the section table after the start of all the other sections */
+    var sectionStart uint64 = lastSection(file)
 
     err = writePointer(writer, endian, is64BitElf(file), sectionStart)
     if err != nil {
@@ -232,26 +251,30 @@ func Write(file *goelf.File, writer io.Writer) error {
     if !is64BitElf(file) {
         headerSize = 52
     }
+
     err = write16(writer, endian, headerSize)
     if err != nil {
         return err
     }
 
-    /* e_phentsize */
-    err = write16(writer, endian, uint16(programHeaderSize))
-    if err != nil {
-        return err
+
+    /* e_phentsize. if there are no programs then set the size to 0 */
+    if len(file.Progs) == 0 {
+        err = write16(writer, endian, uint16(0))
+        if err != nil {
+            return err
+        }
+    } else {
+        err = write16(writer, endian, uint16(programHeaderSize))
+        if err != nil {
+            return err
+        }
     }
 
     /* e_phnum */
     err = write16(writer, endian, uint16(len(file.Progs)))
     if err != nil {
         return err
-    }
-
-    sectionHeaderSize := 0x40
-    if !is64BitElf(file) {
-        sectionHeaderSize = 0x28
     }
 
     /* e_shentsize */
@@ -272,6 +295,87 @@ func Write(file *goelf.File, writer io.Writer) error {
         return err
     }
     err = write16(writer, endian, uint16(nameSection))
+    if err != nil {
+        return err
+    }
+
+    return nil
+
+}
+
+func writeProgramHeader(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
+    for _, program := range file.Progs {
+        err := write32(writer, endian, uint32(program.Type))
+        if err != nil {
+            return err
+        }
+
+        if is64BitElf(file) {
+            err = write32(writer, endian, uint32(program.Flags))
+            if err != nil {
+                return err
+            }
+        }
+
+        // TODO: write rest of program header
+    }
+
+    return nil
+}
+
+func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
+    nameSection, err := findNameSection(file)
+    if err != nil {
+        return err
+    }
+
+    for _, section := range file.Sections {
+        nullName := []byte(section.Name[:])
+        /* add the null terminator */
+        nullName = append(nullName, 0)
+
+        data, err := file.Sections[nameSection].Data()
+        if err != nil {
+            return err
+        }
+
+        index := bytes.Index(data, nullName)
+        if index == -1 {
+            return fmt.Errorf("Could not find name index of section '%v'", section.Name)
+        }
+
+        err = write32(writer, endian, uint32(index))
+        if err != nil {
+            return err
+        }
+    }
+
+    return nil
+}
+
+func Write(file *goelf.File, writer io.Writer) error {
+    var endian binary.ByteOrder
+    endian = &binary.LittleEndian
+
+    switch file.Data {
+        case goelf.ELFDATA2LSB:
+            endian = &binary.LittleEndian
+        case goelf.ELFDATA2MSB:
+            endian = &binary.BigEndian
+    }
+
+
+    err := writeElfHeader(file, endian, writer)
+    if err != nil {
+        return err
+    }
+
+    err = writeProgramHeader(file, endian, writer)
+    if err != nil {
+        return err
+    }
+
+    err = writeSections(file, endian, writer)
     if err != nil {
         return err
     }
