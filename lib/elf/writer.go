@@ -8,6 +8,9 @@ package elf
 
 import (
     "io"
+    "errors"
+    "fmt"
+    "bytes"
     goelf "debug/elf"
     "encoding/binary"
 )
@@ -45,6 +48,44 @@ func writePointer(writer io.Writer, endian binary.ByteOrder, is64 bool, value ui
 
 func is64BitElf(file *goelf.File) bool {
     return file.Class == goelf.ELFCLASS64
+}
+
+/* Find the section that contains the names of the other sections.
+ * Given section names S1, S2, ... Sn, there is one section that contains
+ * the null-terminated strings S1, S2, ... Sn in it. This function searches
+ * through all the sections for such strings and returns the section
+ * that contians all of S1, S2, ... Sn.
+ *
+ * This feels kind of hacky, there must be a more straight forward way than just searching.
+ */
+func findNameSection(file *goelf.File) (int, error) {
+    var names []string
+
+    for _, section := range file.Sections {
+        names = append(names, section.Name)
+    }
+
+    for i, section := range file.Sections {
+        data, err := section.Data()
+        if err != nil {
+            return 0, fmt.Errorf("Error while getting name section: %v", err)
+        }
+
+        ok := true
+
+        for _, name := range names {
+            if !bytes.Contains(data, []byte(name)) {
+                ok = false
+                break
+            }
+        }
+
+        if ok {
+            return i, nil
+        }
+    }
+
+    return 0, errors.New("Could not find the name section")
 }
 
 func Write(file *goelf.File, writer io.Writer) error {
@@ -186,6 +227,7 @@ func Write(file *goelf.File, writer io.Writer) error {
         return err
     }
 
+    /* e_ehsize */
     var headerSize uint16 = 64
     if !is64BitElf(file) {
         headerSize = 52
@@ -195,12 +237,41 @@ func Write(file *goelf.File, writer io.Writer) error {
         return err
     }
 
+    /* e_phentsize */
     err = write16(writer, endian, uint16(programHeaderSize))
     if err != nil {
         return err
     }
 
+    /* e_phnum */
     err = write16(writer, endian, uint16(len(file.Progs)))
+    if err != nil {
+        return err
+    }
+
+    sectionHeaderSize := 0x40
+    if !is64BitElf(file) {
+        sectionHeaderSize = 0x28
+    }
+
+    /* e_shentsize */
+    err = write16(writer, endian, uint16(sectionHeaderSize))
+    if err != nil {
+        return err
+    }
+
+    /* e_shnum */
+    err = write16(writer, endian, uint16(len(file.Sections)))
+    if err != nil {
+        return err
+    }
+
+    /* e_shstrndx */
+    nameSection, err := findNameSection(file)
+    if err != nil {
+        return err
+    }
+    err = write16(writer, endian, uint16(nameSection))
     if err != nil {
         return err
     }
