@@ -66,27 +66,31 @@ func findNameSection(file *goelf.File) (int, error) {
         names = append(names, section.Name)
     }
 
+
     for i, section := range file.Sections {
-        data, err := section.Data()
-        if err != nil {
-            return 0, fmt.Errorf("Error while getting name section: %v", err)
-        }
-
-        ok := true
-
-        for _, name := range names {
-            if !bytes.Contains(data, []byte(name)) {
-                ok = false
-                break
+        /* only consider sections that contain strings in them */
+        if section.Type == goelf.SHT_STRTAB {
+            data, err := section.Data()
+            if err != nil {
+                return -1, fmt.Errorf("Error while getting name section: %v", err)
             }
-        }
 
-        if ok {
-            return i, nil
+            ok := true
+
+            for _, name := range names {
+                if !bytes.Contains(data, []byte(name)) {
+                    ok = false
+                    break
+                }
+            }
+
+            if ok {
+                return i, nil
+            }
         }
     }
 
-    return 0, errors.New("Could not find the name section")
+    return -1, errors.New("Could not find the name section")
 }
 
 /* byte offset immediately after the last section */
@@ -408,6 +412,94 @@ func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.Writer) 
     return nil
 }
 
+func writeSectionHeader(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
+    nameSection, err := findNameSection(file)
+    if err != nil {
+        return err
+    }
+
+    /* FIXME: write empty space after the last section but before the program header/section header */
+    writer.Write(make([]byte, 1))
+
+    nameData, err := file.Sections[nameSection].Data()
+    if err != nil {
+        return err
+    }
+
+    for _, section := range file.Sections {
+        /* sh_name */
+        nullName := []byte(section.Name[:])
+        /* add the null terminator */
+        nullName = append(nullName, 0)
+
+        index := bytes.Index(nameData, nullName)
+        if index == -1 {
+            return fmt.Errorf("Could not find name index of section '%v'", section.Name)
+        }
+
+        err = write32(writer, endian, uint32(index))
+        if err != nil {
+            return err
+        }
+
+        /* sh_type */
+        err = write32(writer, endian, uint32(section.Type))
+        if err != nil {
+            return err
+        }
+
+        /* sh_flags */
+        err = writePointer(writer, endian, is64BitElf(file), uint64(section.Flags))
+        if err != nil {
+            return err
+        }
+
+        /* sh_addr */
+        err = writePointer(writer, endian, is64BitElf(file), uint64(section.Addr))
+        if err != nil {
+            return err
+        }
+
+        /* sh_offset */
+        err = writePointer(writer, endian, is64BitElf(file), uint64(section.Offset))
+        if err != nil {
+            return err
+        }
+
+        /* sh_size */
+        err = writePointer(writer, endian, is64BitElf(file), uint64(section.Size))
+        if err != nil {
+            return err
+        }
+
+        /* sh_link */
+        err = write32(writer, endian, section.Link)
+        if err != nil {
+            return err
+        }
+
+        /* sh_info */
+        err = write32(writer, endian, section.Info)
+        if err != nil {
+            return err
+        }
+
+        /* sh_addralign */
+        err = writePointer(writer, endian, is64BitElf(file), section.Addralign)
+        if err != nil {
+            return err
+        }
+
+        /* sh_entsize */
+        err = writePointer(writer, endian, is64BitElf(file), section.Entsize)
+        if err != nil {
+            return err
+        }
+    }
+
+    return nil
+}
+
 func Write(file *goelf.File, writer io.Writer) error {
     var endian binary.ByteOrder
     endian = &binary.LittleEndian
@@ -431,6 +523,11 @@ func Write(file *goelf.File, writer io.Writer) error {
     }
 
     err = writeProgramHeader(file, endian, writer)
+    if err != nil {
+        return err
+    }
+
+    err = writeSectionHeader(file, endian, writer)
     if err != nil {
         return err
     }
