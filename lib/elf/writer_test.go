@@ -12,7 +12,12 @@ func compareBytes(a []byte, b[]byte) int {
     a_len := len(a)
     b_len := len(b)
 
-    for i := 0; i < a_len; i++ {
+    longest := a_len
+    if longest > b_len {
+        longest = b_len
+    }
+
+    for i := 0; i < longest; i++ {
         if a[i] != b[i] {
             return i
         }

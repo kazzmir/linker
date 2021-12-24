@@ -9,6 +9,7 @@ package elf
 import (
     "io"
     "errors"
+    "sort"
     "fmt"
     "bytes"
     goelf "debug/elf"
@@ -323,7 +324,60 @@ func writeProgramHeader(file *goelf.File, endian binary.ByteOrder, writer io.Wri
     return nil
 }
 
+type ByOffset []*goelf.Section
+
+func (by ByOffset) Len() int {
+    return len(by)
+}
+
+func (by ByOffset) Swap(i, j int) {
+    by[i], by[j] = by[j], by[i]
+}
+
+func (by ByOffset) Less(i, j int) bool {
+    return by[i].Offset < by[j].Offset
+}
+
+func sortedByOffset(sections []*goelf.Section) []*goelf.Section {
+    var out []*goelf.Section
+    for _, section := range sections {
+        out = append(out, section)
+    }
+
+    sort.Sort(ByOffset(out))
+
+    return out
+}
+
+/* write all the sections sorted by their offset */
 func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
+    var previousSection *goelf.Section
+    for _, section := range sortedByOffset(file.Sections) {
+        data, err := section.Data()
+        if err != nil {
+            return err
+        }
+
+        /* kind of hacky but we have to write some zeros into the file based on the offset of the section.
+         * if the previous section ended at byte 0x25 and the next section has an 8-byte alignment (.Alignaddr) then
+         * the new section will start at byte 0x30, so we need 0x30-0x25=0xb bytes of zeros to pad the end of the
+         * previous section.
+         */
+        if section.Addralign != 1 && previousSection != nil {
+            zeros := section.Offset - (previousSection.Offset + previousSection.Size)
+            // fmt.Printf("Make previous %x current %x %v zeros\n", previousSection.Offset + previousSection.Size, section.Offset, zeros)
+            if zeros > 0 {
+                writer.Write(make([]byte, zeros))
+            }
+        }
+
+        writer.Write(data)
+        // writer.Write(make([]byte, section.Addralign))
+
+        previousSection = section
+    }
+
+    /*
     nameSection, err := findNameSection(file)
     if err != nil {
         return err
@@ -331,7 +385,7 @@ func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.Writer) 
 
     for _, section := range file.Sections {
         nullName := []byte(section.Name[:])
-        /* add the null terminator */
+        / * add the null terminator * /
         nullName = append(nullName, 0)
 
         data, err := file.Sections[nameSection].Data()
@@ -349,6 +403,7 @@ func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.Writer) 
             return err
         }
     }
+    */
 
     return nil
 }
@@ -370,12 +425,12 @@ func Write(file *goelf.File, writer io.Writer) error {
         return err
     }
 
-    err = writeProgramHeader(file, endian, writer)
+    err = writeSections(file, endian, writer)
     if err != nil {
         return err
     }
 
-    err = writeSections(file, endian, writer)
+    err = writeProgramHeader(file, endian, writer)
     if err != nil {
         return err
     }
