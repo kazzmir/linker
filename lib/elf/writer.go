@@ -130,6 +130,7 @@ func lastSection(file *goelf.File) uint64 {
     var last uint64
 
     for _, section := range file.Sections {
+        /* FIXME: not sure if the address align should be included in the computation here */
         end := section.Size + section.Offset + section.Addralign
         if end > last {
             last = end
@@ -239,7 +240,6 @@ func writeElfHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder, wri
         headerStart = 0x34
     }
 
-
     /* if there are no programs then write offset 0 for the start of the program headers */
     if len(file.Progs) == 0 {
         err = writePointer(writer, endian, is64BitElf(file), 0)
@@ -335,26 +335,6 @@ func writeElfHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder, wri
 
 }
 
-func writeProgramHeader(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
-    for _, program := range file.Progs {
-        err := write32(writer, endian, uint32(program.Type))
-        if err != nil {
-            return err
-        }
-
-        if is64BitElf(file) {
-            err = write32(writer, endian, uint32(program.Flags))
-            if err != nil {
-                return err
-            }
-        }
-
-        // TODO: write rest of program header
-    }
-
-    return nil
-}
-
 type ByOffset []*goelf.Section
 
 func (by ByOffset) Len() int {
@@ -418,6 +398,9 @@ func writeSectionHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder,
      * empty space should go before the program header, but we might also need some extra space
      * between the program header and the section header.
      */
+    if info.SectionHeaderStart < writer.Count() {
+        return fmt.Errorf("Section start 0x%x was earlier than bytes written 0x%x", info.SectionHeaderStart, writer.Count())
+    }
     writer.Write(make([]byte, info.SectionHeaderStart - writer.Count()))
 
     nameData, err := file.Sections[nameSection].Data()
@@ -499,6 +482,70 @@ func writeSectionHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder,
     return nil
 }
 
+func writeProgramHeader(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
+    for _, program := range file.Progs {
+        /* p_type */
+        err := write32(writer, endian, uint32(program.Type))
+        if err != nil {
+            return err
+        }
+
+        /* p_flags 64 */
+        if is64BitElf(file) {
+            err = write32(writer, endian, uint32(program.Flags))
+            if err != nil {
+                return err
+            }
+        }
+
+        /* p_offset */
+        err = writePointer(writer, endian, is64BitElf(file), program.Off)
+        if err != nil {
+            return err
+        }
+
+        /* p_vaddr */
+        err = writePointer(writer, endian, is64BitElf(file), program.Vaddr)
+        if err != nil {
+            return err
+        }
+
+        /* p_paddr */
+        err = writePointer(writer, endian, is64BitElf(file), program.Paddr)
+        if err != nil {
+            return err
+        }
+
+        /* p_filesz */
+        err = writePointer(writer, endian, is64BitElf(file), program.Filesz)
+        if err != nil {
+            return err
+        }
+
+        /* p_memsz */
+        err = writePointer(writer, endian, is64BitElf(file), program.Memsz)
+        if err != nil {
+            return err
+        }
+
+        /* p_flags 32 */
+        if !is64BitElf(file) {
+            err = write32(writer, endian, uint32(program.Flags))
+            if err != nil {
+                return err
+            }
+        }
+
+        /* p_align */
+        err = writePointer(writer, endian, is64BitElf(file), program.Align)
+        if err != nil {
+            return err
+        }
+    }
+
+    return nil
+}
+
 func computeElfInfo(file *goelf.File) (ElfInfo, error) {
     var info ElfInfo
     var err error
@@ -508,8 +555,16 @@ func computeElfInfo(file *goelf.File) (ElfInfo, error) {
         return info, err
     }
 
-    // FIXME: include the program header before this
     info.SectionHeaderStart = lastSection(file)
+
+    // align to a 8-byte offset
+    var alignment uint64 = 8
+
+    offset := alignment - (info.SectionHeaderStart & (alignment-1))
+    // fmt.Printf("Pre-alignment 0x%x nibble 0x%x alignment 0x%x post alignment 0x%x\n", info.SectionHeaderStart, info.SectionHeaderStart & (alignment-1), offset, info.SectionHeaderStart + offset)
+    if offset < alignment {
+        info.SectionHeaderStart += offset
+    }
 
     return info, nil
 }
@@ -537,12 +592,12 @@ func Write(file *goelf.File, writer io.Writer) error {
         return err
     }
 
-    err = writeSections(file, endian, writerCounter)
+    err = writeProgramHeader(file, endian, writerCounter)
     if err != nil {
         return err
     }
 
-    err = writeProgramHeader(file, endian, writerCounter)
+    err = writeSections(file, endian, writerCounter)
     if err != nil {
         return err
     }

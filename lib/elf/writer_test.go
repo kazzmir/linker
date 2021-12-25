@@ -34,22 +34,16 @@ func compareBytes(a []byte, b[]byte) int {
     return -1
 }
 
-func TestSimple(testing *testing.T){
-    /*
-    here, err := os.Getwd()
-    if err == nil {
-        fmt.Printf("Here %v", here)
-    }
-    */
-
-    objectFileOriginal := "../../test/x.o"
-
-    elfFile, err := goelf.Open(objectFileOriginal)
+/* Load an elf file, write it back out, then compare the written elf file
+ * to the original elf file and make sure they match byte for byte.
+ */
+func compareFiles(expected string, actual string, testing *testing.T){
+    elfFile, err := goelf.Open(expected)
     if err != nil {
         testing.Fatalf("Could not open object file: %v", err)
     }
 
-    output, err := os.Create("test.o")
+    output, err := os.Create(actual)
     if err != nil {
         testing.Fatalf("Could not create file: %v", err)
     }
@@ -60,18 +54,33 @@ func TestSimple(testing *testing.T){
         testing.Fatalf("Could not write elf to object file: %v", err)
     }
 
-    originalData, err := ioutil.ReadFile(objectFileOriginal)
+    originalData, err := ioutil.ReadFile(expected)
     if err != nil {
         testing.Fatalf("Could not read object file: %v", err)
     }
 
-    writtenData, err := ioutil.ReadFile("test.o")
+    writtenData, err := ioutil.ReadFile(actual)
     if err != nil {
         testing.Fatalf("Could not read object file: %v", err)
     }
 
     byteDifference := compareBytes(originalData, writtenData)
     if byteDifference != -1 {
-        testing.Fatalf("%v and %v differ at byte 0x%x", objectFileOriginal, "test.o", byteDifference)
+        testing.Fatalf("%v and %v differ at byte 0x%x", expected, actual, byteDifference)
     }
+}
+
+func TestSimpleObjectFile(testing *testing.T){
+    /*
+    here, err := os.Getwd()
+    if err == nil {
+        fmt.Printf("Here %v", here)
+    }
+    */
+
+    compareFiles("../../test/x.o", "test.o", testing)
+}
+
+func TestExecutable(testing *testing.T){
+    compareFiles("../../test/x", "test-x", testing)
 }
