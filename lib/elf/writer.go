@@ -360,8 +360,18 @@ func sortedByOffset(sections []*goelf.Section) []*goelf.Section {
     return out
 }
 
+/* align a value to some alignment boundary, such as 8 or 16 */
+func align(value uint64, alignment uint64) uint64 {
+    offset := alignment - (value & (alignment-1))
+    if offset < alignment {
+        return value + offset
+    }
+
+    return value
+}
+
 /* write all the sections sorted by their offset */
-func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
+func writeSections(file *goelf.File, endian binary.ByteOrder, writer *WriterCounter) error {
     var previousSection *goelf.Section
     for _, section := range sortedByOffset(file.Sections) {
         data, err := section.Data()
@@ -374,6 +384,7 @@ func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.Writer) 
          * the new section will start at byte 0x30, so we need 0x30-0x25=0xb bytes of zeros to pad the end of the
          * previous section.
          */
+        /*
         if section.Addralign != 1 && previousSection != nil {
             zeros := section.Offset - (previousSection.Offset + previousSection.Size)
             // fmt.Printf("Make previous %x current %x %v zeros\n", previousSection.Offset + previousSection.Size, section.Offset, zeros)
@@ -381,8 +392,44 @@ func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.Writer) 
                 writer.Write(make([]byte, zeros))
             }
         }
+        */
 
-        writer.Write(data)
+        start := uint64(0)
+
+        if previousSection != nil {
+            endOfLastSection := previousSection.Offset + previousSection.Size
+
+            newSection := section.Offset
+            if newSection >= writer.Count() {
+                zeros := newSection - writer.Count()
+                if zeros > 0 {
+                    writer.Write(make([]byte, zeros))
+                }
+            } else {
+                /* one section can overlap another, in which case we just avoid writing the overlapping bytes. For example
+                 * $ readelf -a test/x
+                 *   [24] .bss              NOBITS           0000000000004010  00003010
+                 *   0000000000000008  0000000000000000  WA       0     0     1
+                 *   [25] .comment          PROGBITS         0000000000000000  00003010
+                 *   000000000000002a  0000000000000001  MS       0     0     1
+                 *
+                 * Both of these sections start at offset 0x3010 with bss having a size of 0x8 and comment
+                 * has a size of 0x2a. The first 8 bytes overlap. xxd output:
+                 *
+                 *  00003010: 4743 433a 2028 5562 756e 7475 2039 2e33  GCC: (Ubuntu 9.3
+                 *            \-----------------/
+                 *              overlapping bytes
+                 *
+                 * Its kind of weird for bss to have data in it, but the OS should initialize the bss section
+                 * to all zeros anyway, so I guess it doesn't matter whats on the actual disk.
+                 */
+                start += endOfLastSection - newSection
+            }
+        }
+
+        // fmt.Printf("Write section %v offset at %v\n", section.Name, start)
+
+        writer.Write(data[start:])
         // writer.Write(make([]byte, section.Addralign))
 
         previousSection = section
@@ -555,16 +602,7 @@ func computeElfInfo(file *goelf.File) (ElfInfo, error) {
         return info, err
     }
 
-    info.SectionHeaderStart = lastSection(file)
-
-    // align to a 8-byte offset
-    var alignment uint64 = 8
-
-    offset := alignment - (info.SectionHeaderStart & (alignment-1))
-    // fmt.Printf("Pre-alignment 0x%x nibble 0x%x alignment 0x%x post alignment 0x%x\n", info.SectionHeaderStart, info.SectionHeaderStart & (alignment-1), offset, info.SectionHeaderStart + offset)
-    if offset < alignment {
-        info.SectionHeaderStart += offset
-    }
+    info.SectionHeaderStart = align(lastSection(file), uint64(8))
 
     return info, nil
 }
