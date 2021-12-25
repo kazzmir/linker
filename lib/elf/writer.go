@@ -8,6 +8,7 @@ package elf
 
 import (
     "io"
+    "sync/atomic"
     "errors"
     "sort"
     "fmt"
@@ -15,6 +16,37 @@ import (
     goelf "debug/elf"
     "encoding/binary"
 )
+
+// WriterCounter is counter for io.Writer
+type WriterCounter struct {
+    io.Writer
+    count uint64
+}
+
+// NewWriterCounter function create new WriterCounter
+func NewWriterCounter(writer io.Writer) *WriterCounter {
+    return &WriterCounter{
+        Writer: writer,
+    }
+}
+
+func (counter *WriterCounter) Write(data []byte) (int, error) {
+    n, err := counter.Writer.Write(data)
+    atomic.AddUint64(&counter.count, uint64(n))
+    return n, err
+}
+
+// Count function return counted bytes
+func (counter *WriterCounter) Count() uint64 {
+    return atomic.LoadUint64(&counter.count)
+}
+
+/* computed info about an elf thats convenient to keep around during writing
+ */
+type ElfInfo struct {
+    SectionHeaderStart uint64 // offset within the elf file where the section header should start
+    NameSection int // index within the elf.Sections array that contains the names of other sections
+}
 
 func write16(writer io.Writer, endian binary.ByteOrder, value uint16) error {
     data := make([]byte, 2)
@@ -107,7 +139,7 @@ func lastSection(file *goelf.File) uint64 {
     return last
 }
 
-func writeElfHeader(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
+func writeElfHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder, writer io.Writer) error {
     _, err := writer.Write([]byte(goelf.ELFMAG))
     if err != nil {
         return err
@@ -236,9 +268,8 @@ func writeElfHeader(file *goelf.File, endian binary.ByteOrder, writer io.Writer)
 
     // programHeaderTotalSize := len(file.Progs) * int(programHeaderSize)
     /* put the section table after the start of all the other sections */
-    var sectionStart uint64 = lastSection(file)
 
-    err = writePointer(writer, endian, is64BitElf(file), sectionStart)
+    err = writePointer(writer, endian, is64BitElf(file), info.SectionHeaderStart)
     if err != nil {
         return err
     }
@@ -295,11 +326,7 @@ func writeElfHeader(file *goelf.File, endian binary.ByteOrder, writer io.Writer)
     }
 
     /* e_shstrndx */
-    nameSection, err := findNameSection(file)
-    if err != nil {
-        return err
-    }
-    err = write16(writer, endian, uint16(nameSection))
+    err = write16(writer, endian, uint16(info.NameSection))
     if err != nil {
         return err
     }
@@ -381,45 +408,17 @@ func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.Writer) 
         previousSection = section
     }
 
-    /*
-    nameSection, err := findNameSection(file)
-    if err != nil {
-        return err
-    }
-
-    for _, section := range file.Sections {
-        nullName := []byte(section.Name[:])
-        / * add the null terminator * /
-        nullName = append(nullName, 0)
-
-        data, err := file.Sections[nameSection].Data()
-        if err != nil {
-            return err
-        }
-
-        index := bytes.Index(data, nullName)
-        if index == -1 {
-            return fmt.Errorf("Could not find name index of section '%v'", section.Name)
-        }
-
-        err = write32(writer, endian, uint32(index))
-        if err != nil {
-            return err
-        }
-    }
-    */
-
     return nil
 }
 
-func writeSectionHeader(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
-    nameSection, err := findNameSection(file)
-    if err != nil {
-        return err
-    }
+func writeSectionHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder, writer *WriterCounter) error {
+    nameSection := info.NameSection
 
-    /* FIXME: write empty space after the last section but before the program header/section header */
-    writer.Write(make([]byte, 1))
+    /* Write empty space after the last section and the start of the section header. Actually this
+     * empty space should go before the program header, but we might also need some extra space
+     * between the program header and the section header.
+     */
+    writer.Write(make([]byte, info.SectionHeaderStart - writer.Count()))
 
     nameData, err := file.Sections[nameSection].Data()
     if err != nil {
@@ -500,9 +499,26 @@ func writeSectionHeader(file *goelf.File, endian binary.ByteOrder, writer io.Wri
     return nil
 }
 
+func computeElfInfo(file *goelf.File) (ElfInfo, error) {
+    var info ElfInfo
+    var err error
+
+    info.NameSection, err = findNameSection(file)
+    if err != nil {
+        return info, err
+    }
+
+    // FIXME: include the program header before this
+    info.SectionHeaderStart = lastSection(file)
+
+    return info, nil
+}
+
 func Write(file *goelf.File, writer io.Writer) error {
     var endian binary.ByteOrder
     endian = &binary.LittleEndian
+
+    writerCounter := NewWriterCounter(writer)
 
     switch file.Data {
         case goelf.ELFDATA2LSB:
@@ -511,23 +527,27 @@ func Write(file *goelf.File, writer io.Writer) error {
             endian = &binary.BigEndian
     }
 
-
-    err := writeElfHeader(file, endian, writer)
+    info, err := computeElfInfo(file)
     if err != nil {
         return err
     }
 
-    err = writeSections(file, endian, writer)
+    err = writeElfHeader(file, info, endian, writerCounter)
     if err != nil {
         return err
     }
 
-    err = writeProgramHeader(file, endian, writer)
+    err = writeSections(file, endian, writerCounter)
     if err != nil {
         return err
     }
 
-    err = writeSectionHeader(file, endian, writer)
+    err = writeProgramHeader(file, endian, writerCounter)
+    if err != nil {
+        return err
+    }
+
+    err = writeSectionHeader(file, info, endian, writerCounter)
     if err != nil {
         return err
     }
