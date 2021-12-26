@@ -92,3 +92,7 @@ func TestExecutableStatic(testing *testing.T){
 func TestSystemLs(testing *testing.T){
     compareFiles("../../test/ls", "test-ls", testing)
 }
+
+func TestSharedLibrary(testing *testing.T){
+    compareFiles("../../test/libc-2.31.so", "test-libc.so", testing)
+}
