@@ -17,6 +17,7 @@ import (
     "encoding/binary"
 )
 
+/* FIXME: WriterCounter is not used anymore */
 // WriterCounter is counter for io.Writer
 type WriterCounter struct {
     io.Writer
@@ -371,84 +372,54 @@ func align(value uint64, alignment uint64) uint64 {
 }
 
 /* write all the sections sorted by their offset */
-func writeSections(file *goelf.File, endian binary.ByteOrder, writer *WriterCounter) error {
-    var previousSection *goelf.Section
+func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.WriteSeeker) error {
+    // var previousSection *goelf.Section
     for _, section := range sortedByOffset(file.Sections) {
+        /* FIXME: optimize bss (Type=NOBITS) by not doing a write */
         data, err := section.Data()
         if err != nil {
             return err
         }
 
-        /* kind of hacky but we have to write some zeros into the file based on the offset of the section.
-         * if the previous section ended at byte 0x25 and the next section has an 8-byte alignment (.Alignaddr) then
-         * the new section will start at byte 0x30, so we need 0x30-0x25=0xb bytes of zeros to pad the end of the
-         * previous section.
+        /* one section can overlap another. This seems to happen most often when one section is bss (NOBITS). For example
+         * $ readelf -a test/x
+         *   [24] .bss              NOBITS           0000000000004010  00003010
+         *   0000000000000008  0000000000000000  WA       0     0     1
+         *   [25] .comment          PROGBITS         0000000000000000  00003010
+         *   000000000000002a  0000000000000001  MS       0     0     1
+         *
+         * Both of these sections start at offset 0x3010 with bss having a size of 0x8 and comment
+         * has a size of 0x2a. The first 8 bytes overlap. xxd output:
+         *
+         *  00003010: 4743 433a 2028 5562 756e 7475 2039 2e33  GCC: (Ubuntu 9.3
+         *            \-----------------/
+         *              overlapping bytes
+         *
+         * Its kind of weird for bss to have data in it, but the OS should initialize the bss section
+         * to all zeros anyway, so I guess it doesn't matter whats on the actual disk.
          */
-        /*
-        if section.Addralign != 1 && previousSection != nil {
-            zeros := section.Offset - (previousSection.Offset + previousSection.Size)
-            // fmt.Printf("Make previous %x current %x %v zeros\n", previousSection.Offset + previousSection.Size, section.Offset, zeros)
-            if zeros > 0 {
-                writer.Write(make([]byte, zeros))
-            }
-        }
-        */
 
-        start := uint64(0)
-
-        if previousSection != nil {
-            endOfLastSection := previousSection.Offset + previousSection.Size
-
-            newSection := section.Offset
-            if newSection >= writer.Count() {
-                zeros := newSection - writer.Count()
-                if zeros > 0 {
-                    writer.Write(make([]byte, zeros))
-                }
-            } else {
-                /* one section can overlap another, in which case we just avoid writing the overlapping bytes. For example
-                 * $ readelf -a test/x
-                 *   [24] .bss              NOBITS           0000000000004010  00003010
-                 *   0000000000000008  0000000000000000  WA       0     0     1
-                 *   [25] .comment          PROGBITS         0000000000000000  00003010
-                 *   000000000000002a  0000000000000001  MS       0     0     1
-                 *
-                 * Both of these sections start at offset 0x3010 with bss having a size of 0x8 and comment
-                 * has a size of 0x2a. The first 8 bytes overlap. xxd output:
-                 *
-                 *  00003010: 4743 433a 2028 5562 756e 7475 2039 2e33  GCC: (Ubuntu 9.3
-                 *            \-----------------/
-                 *              overlapping bytes
-                 *
-                 * Its kind of weird for bss to have data in it, but the OS should initialize the bss section
-                 * to all zeros anyway, so I guess it doesn't matter whats on the actual disk.
-                 */
-                start += endOfLastSection - newSection
-            }
+        _, err = writer.Seek(int64(section.Offset), io.SeekStart)
+        if err != nil {
+            return err
         }
 
-        // fmt.Printf("Write section %v offset at %v\n", section.Name, start)
-
-        writer.Write(data[start:])
-        // writer.Write(make([]byte, section.Addralign))
-
-        previousSection = section
+        _, err = writer.Write(data)
+        if err != nil {
+            return err
+        }
     }
 
     return nil
 }
 
-func writeSectionHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder, writer *WriterCounter) error {
+func writeSectionHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder, writer io.WriteSeeker) error {
     nameSection := info.NameSection
 
-    /* Write empty space after the last section and the start of the section header. Actually this
-     * empty space should go before the program header, but we might also need some extra space
-     * between the program header and the section header.
-     */
-    if info.SectionHeaderStart < writer.Count() {
-        return fmt.Errorf("Section start 0x%x was earlier than bytes written 0x%x", info.SectionHeaderStart, writer.Count())
+    _, err := writer.Seek(int64(info.SectionHeaderStart), io.SeekStart)
+    if err != nil {
+        return err
     }
-    writer.Write(make([]byte, info.SectionHeaderStart - writer.Count()))
 
     nameData, err := file.Sections[nameSection].Data()
     if err != nil {
@@ -607,11 +578,9 @@ func computeElfInfo(file *goelf.File) (ElfInfo, error) {
     return info, nil
 }
 
-func Write(file *goelf.File, writer io.Writer) error {
+func Write(file *goelf.File, writer io.WriteSeeker) error {
     var endian binary.ByteOrder
     endian = &binary.LittleEndian
-
-    writerCounter := NewWriterCounter(writer)
 
     switch file.Data {
         case goelf.ELFDATA2LSB:
@@ -625,22 +594,22 @@ func Write(file *goelf.File, writer io.Writer) error {
         return err
     }
 
-    err = writeElfHeader(file, info, endian, writerCounter)
+    err = writeElfHeader(file, info, endian, writer)
     if err != nil {
         return err
     }
 
-    err = writeProgramHeader(file, endian, writerCounter)
+    err = writeProgramHeader(file, endian, writer)
     if err != nil {
         return err
     }
 
-    err = writeSections(file, endian, writerCounter)
+    err = writeSections(file, endian, writer)
     if err != nil {
         return err
     }
 
-    err = writeSectionHeader(file, info, endian, writerCounter)
+    err = writeSectionHeader(file, info, endian, writer)
     if err != nil {
         return err
     }

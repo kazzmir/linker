@@ -81,6 +81,10 @@ func TestSimpleObjectFile(testing *testing.T){
     compareFiles("../../test/x.o", "test.o", testing)
 }
 
-func TestExecutable(testing *testing.T){
+func TestExecutableDynamic(testing *testing.T){
     compareFiles("../../test/x", "test-x", testing)
+}
+
+func TestExecutableStatic(testing *testing.T){
+    compareFiles("../../test/x-static", "test-x-static", testing)
 }
