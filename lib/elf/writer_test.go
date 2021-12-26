@@ -88,3 +88,7 @@ func TestExecutableDynamic(testing *testing.T){
 func TestExecutableStatic(testing *testing.T){
     compareFiles("../../test/x-static", "test-x-static", testing)
 }
+
+func TestSystemLs(testing *testing.T){
+    compareFiles("../../test/ls", "test-ls", testing)
+}

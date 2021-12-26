@@ -131,10 +131,15 @@ func lastSection(file *goelf.File) uint64 {
     var last uint64
 
     for _, section := range file.Sections {
-        /* FIXME: not sure if the address align should be included in the computation here */
-        end := section.Size + section.Offset + section.Addralign
-        if end > last {
-            last = end
+        /* Don't consider BSS sections when computing the length of individual sections on disk.
+        * FIXME: use section.FileSize instead?
+         */
+        if section.Type != goelf.SHT_NOBITS {
+            /* FIXME: not sure if the address align should be included in the computation here */
+            end := section.Size + section.Offset + section.Addralign
+            if end > last {
+                last = end
+            }
         }
     }
 
@@ -375,12 +380,6 @@ func align(value uint64, alignment uint64) uint64 {
 func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.WriteSeeker) error {
     // var previousSection *goelf.Section
     for _, section := range sortedByOffset(file.Sections) {
-        /* FIXME: optimize bss (Type=NOBITS) by not doing a write */
-        data, err := section.Data()
-        if err != nil {
-            return err
-        }
-
         /* one section can overlap another. This seems to happen most often when one section is bss (NOBITS). For example
          * $ readelf -a test/x
          *   [24] .bss              NOBITS           0000000000004010  00003010
@@ -399,14 +398,21 @@ func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.WriteSee
          * to all zeros anyway, so I guess it doesn't matter whats on the actual disk.
          */
 
-        _, err = writer.Seek(int64(section.Offset), io.SeekStart)
-        if err != nil {
-            return err
-        }
+        if section.Type != goelf.SHT_NOBITS {
+            _, err := writer.Seek(int64(section.Offset), io.SeekStart)
+            if err != nil {
+                return fmt.Errorf("Could not seek to 0x%x in section '%v': %v", section.Offset, section.Name, err)
+            }
 
-        _, err = writer.Write(data)
-        if err != nil {
-            return err
+            data, err := section.Data()
+            if err != nil {
+                return fmt.Errorf("Could not get data for section '%v': %v", section.Name, err)
+            }
+
+            _, err = writer.Write(data)
+            if err != nil {
+                return fmt.Errorf("Could not write data to section '%v': %v", section.Name, err)
+            }
         }
     }
 
@@ -596,22 +602,22 @@ func Write(file *goelf.File, writer io.WriteSeeker) error {
 
     err = writeElfHeader(file, info, endian, writer)
     if err != nil {
-        return err
+        return fmt.Errorf("Error while writing ELF header: %v", err)
     }
 
     err = writeProgramHeader(file, endian, writer)
     if err != nil {
-        return err
+        return fmt.Errorf("Error while writing program headers: %v", err)
     }
 
     err = writeSections(file, endian, writer)
     if err != nil {
-        return err
+        return fmt.Errorf("Error while writing sections: %v", err)
     }
 
     err = writeSectionHeader(file, info, endian, writer)
     if err != nil {
-        return err
+        return fmt.Errorf("Error while writing section headers: %v", err)
     }
 
     return nil
