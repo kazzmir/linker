@@ -1,6 +1,9 @@
 segment .text
   global _start
 
+_foobar:
+  ret
+
 _start:
   ; exit(3)
   mov ebx, 3
