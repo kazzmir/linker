@@ -398,7 +398,7 @@ func writeSections(file *ElfFile, endian binary.ByteOrder, writer io.WriteSeeker
          * to all zeros anyway, so I guess it doesn't matter whats on the actual disk.
          */
 
-        if section.Type != goelf.SHT_NOBITS {
+        if section.Type != goelf.SHT_NOBITS && section.Type != goelf.SHT_NULL {
             _, err := writer.Seek(int64(section.Offset), io.SeekStart)
             if err != nil {
                 return fmt.Errorf("Could not seek to 0x%x in section '%v': %v", section.Offset, section.Name, err)
