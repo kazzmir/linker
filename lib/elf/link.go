@@ -16,8 +16,8 @@ func (section *MemorySection) Open() io.ReadSeeker {
     return bytes.NewReader(section.data.Bytes())
 }
 
-func CreateExecutable(input *goelf.File) (*goelf.File, error) {
-    var output goelf.File
+func CreateExecutable(input *goelf.File) (*ElfFile, error) {
+    var output ElfFile
 
     output.Class = input.Class
     output.Data = input.Data
@@ -41,24 +41,24 @@ func CreateExecutable(input *goelf.File) (*goelf.File, error) {
     for _, section := range input.Sections {
         switch section.Type {
             case goelf.SHT_NULL:
-                newSection := *section
+                newSection := convertElfSection(section)
                 newSection.Name = ""
                 newSection.Addr = 0
                 newSection.Flags = 0
                 newSection.Offset = 0
                 newSection.Addralign = 0
-                output.Sections = append(output.Sections, &newSection)
+                output.Sections = append(output.Sections, newSection)
             case goelf.SHT_PROGBITS:
-                newSection := *section
+                newSection := convertElfSection(section)
                 newSection.Name = section.Name
                 newSection.Addr = baseAddress + 0x1000
                 newSection.Offset = 0x1000
                 newSection.Flags = goelf.SHF_EXECINSTR | goelf.SHF_ALLOC
-                output.Sections = append(output.Sections, &newSection)
+                output.Sections = append(output.Sections, newSection)
         }
     }
 
-    var stringSection MemorySection
+    var stringSection ElfSection
     stringSection.Type = goelf.SHT_STRTAB
     stringSection.Name = ".shstrtab"
     lastSection := output.Sections[len(output.Sections)-1]
@@ -68,7 +68,9 @@ func CreateExecutable(input *goelf.File) (*goelf.File, error) {
     stringSection.Entsize = 0
 
     var stringData bytes.Buffer
-    stringSection.data = &stringData
+    stringSection.Data = func () ([]byte, error) {
+        return stringData.Bytes(), nil
+    }
 
     stringSection.Size = uint64(stringData.Len())
 

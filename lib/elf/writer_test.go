@@ -48,7 +48,7 @@ func compareFiles(expected string, actual string, testing *testing.T){
         testing.Fatalf("Could not create file: %v", err)
     }
 
-    err = Write(elfFile, output)
+    err = Write(convertElfFile(elfFile), output)
     output.Close()
     if err != nil {
         testing.Fatalf("Could not write elf to object file: %v", err)

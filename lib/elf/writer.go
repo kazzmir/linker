@@ -80,7 +80,7 @@ func writePointer(writer io.Writer, endian binary.ByteOrder, is64 bool, value ui
     return err
 }
 
-func is64BitElf(file *goelf.File) bool {
+func is64BitElf(file *ElfFile) bool {
     return file.Class == goelf.ELFCLASS64
 }
 
@@ -92,7 +92,7 @@ func is64BitElf(file *goelf.File) bool {
  *
  * This feels kind of hacky, there must be a more straight forward way than just searching.
  */
-func findNameSection(file *goelf.File) (int, error) {
+func findNameSection(file *ElfFile) (int, error) {
     var names []string
 
     for _, section := range file.Sections {
@@ -127,7 +127,7 @@ func findNameSection(file *goelf.File) (int, error) {
 }
 
 /* byte offset immediately after the last section */
-func lastSection(file *goelf.File) uint64 {
+func lastSection(file *ElfFile) uint64 {
     var last uint64
 
     for _, section := range file.Sections {
@@ -146,7 +146,7 @@ func lastSection(file *goelf.File) uint64 {
     return last
 }
 
-func writeElfHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder, writer io.Writer) error {
+func writeElfHeader(file *ElfFile, info ElfInfo, endian binary.ByteOrder, writer io.Writer) error {
     _, err := writer.Write([]byte(goelf.ELFMAG))
     if err != nil {
         return err
@@ -341,7 +341,7 @@ func writeElfHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder, wri
 
 }
 
-type ByOffset []*goelf.Section
+type ByOffset []*ElfSection
 
 func (by ByOffset) Len() int {
     return len(by)
@@ -355,8 +355,8 @@ func (by ByOffset) Less(i, j int) bool {
     return by[i].Offset < by[j].Offset
 }
 
-func sortedByOffset(sections []*goelf.Section) []*goelf.Section {
-    var out []*goelf.Section
+func sortedByOffset(sections []*ElfSection) []*ElfSection {
+    var out []*ElfSection
     for _, section := range sections {
         out = append(out, section)
     }
@@ -377,9 +377,9 @@ func align(value uint64, alignment uint64) uint64 {
 }
 
 /* write all the sections sorted by their offset */
-func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.WriteSeeker) error {
+func writeSections(file *ElfFile, endian binary.ByteOrder, writer io.WriteSeeker) error {
     // var previousSection *goelf.Section
-    for _, section := range sortedByOffset(file.Sections) {
+    for _, section := range file.Sections {
         /* one section can overlap another. This seems to happen most often when one section is bss (NOBITS). For example
          * $ readelf -a test/x
          *   [24] .bss              NOBITS           0000000000004010  00003010
@@ -419,7 +419,7 @@ func writeSections(file *goelf.File, endian binary.ByteOrder, writer io.WriteSee
     return nil
 }
 
-func writeSectionHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder, writer io.WriteSeeker) error {
+func writeSectionHeader(file *ElfFile, info ElfInfo, endian binary.ByteOrder, writer io.WriteSeeker) error {
     nameSection := info.NameSection
 
     _, err := writer.Seek(int64(info.SectionHeaderStart), io.SeekStart)
@@ -506,7 +506,7 @@ func writeSectionHeader(file *goelf.File, info ElfInfo, endian binary.ByteOrder,
     return nil
 }
 
-func writeProgramHeader(file *goelf.File, endian binary.ByteOrder, writer io.Writer) error {
+func writeProgramHeader(file *ElfFile, endian binary.ByteOrder, writer io.Writer) error {
     for _, program := range file.Progs {
         /* p_type */
         err := write32(writer, endian, uint32(program.Type))
@@ -570,7 +570,7 @@ func writeProgramHeader(file *goelf.File, endian binary.ByteOrder, writer io.Wri
     return nil
 }
 
-func computeElfInfo(file *goelf.File) (ElfInfo, error) {
+func computeElfInfo(file *ElfFile) (ElfInfo, error) {
     var info ElfInfo
     var err error
 
@@ -584,7 +584,7 @@ func computeElfInfo(file *goelf.File) (ElfInfo, error) {
     return info, nil
 }
 
-func Write(file *goelf.File, writer io.WriteSeeker) error {
+func Write(file *ElfFile, writer io.WriteSeeker) error {
     var endian binary.ByteOrder
     endian = &binary.LittleEndian
 
