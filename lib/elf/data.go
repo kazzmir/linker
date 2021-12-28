@@ -3,6 +3,7 @@ package elf
 import (
     goelf "debug/elf"
     "encoding/binary"
+    "bytes"
 )
 
 /* Mirrors the structures in 'debug/elf', but the underlying data
@@ -125,4 +126,31 @@ func convertElfFile(file *goelf.File) *ElfFile {
         Sections: convertSections(file.Sections),
         Progs: convertProgs(file.Progs),
     }
+}
+
+/* 0x18 bytes worth of data */
+type ElfSymbol struct {
+    NameIndex uint32
+    Type uint8
+    Visibility uint8
+    SectionIndex uint16
+    Value uint64
+    Size uint64
+}
+
+/* read symbols out of the given bytes */
+func parseSymbols(data []byte, endian binary.ByteOrder) []ElfSymbol {
+    var out []ElfSymbol
+    reader := bytes.NewReader(data)
+    for {
+        var symbol ElfSymbol
+        err := binary.Read(reader, endian, &symbol)
+        if err != nil {
+            break
+        }
+
+        out = append(out, symbol)
+    }
+
+    return out
 }
