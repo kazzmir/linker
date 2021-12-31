@@ -58,6 +58,7 @@ type ElfProg struct {
     Align  uint64
 }
 
+/* convert goelf.Section to our ElfSection representation */
 func convertElfSection(section *goelf.Section) *ElfSection {
     return &ElfSection{
         Name: section.Name,
@@ -87,6 +88,7 @@ func convertSections(sections []*goelf.Section) []*ElfSection {
     return out
 }
 
+/* convert goelf.Prog to our ElfProg representation */
 func convertElfProg(prog *goelf.Prog) *ElfProg {
     return &ElfProg{
         Type: prog.Type,
@@ -110,6 +112,7 @@ func convertProgs(programs []*goelf.Prog) []*ElfProg {
     return out
 }
 
+/* convert from a goelf.File to our local ElfFile representation */
 func convertElfFile(file *goelf.File) *ElfFile {
     return &ElfFile {
         ElfFileHeader: ElfFileHeader{
@@ -128,12 +131,12 @@ func convertElfFile(file *goelf.File) *ElfFile {
     }
 }
 
-/* 0x18 bytes worth of data */
+/* 24 (0x18) bytes worth of data */
 type ElfSymbol struct {
     NameIndex uint32
     Type uint8
     Visibility uint8
-    SectionIndex uint16
+    SectionIndex uint16 // points at the section that contains this symbol
     Value uint64
     Size uint64
 }
@@ -155,6 +158,7 @@ func parseSymbols(data []byte, endian binary.ByteOrder) []ElfSymbol {
     return out
 }
 
+/* convert symbols back to a byte stream. this is basically what a .symtab is */
 func writeSymbols(symbols []ElfSymbol, endian binary.ByteOrder) ([]byte, error) {
     var out bytes.Buffer
 

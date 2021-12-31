@@ -5,6 +5,7 @@ import (
     "bytes"
     "io"
     "fmt"
+    "encoding/binary"
 )
 
 type MemorySection struct {
@@ -14,6 +15,53 @@ type MemorySection struct {
 
 func (section *MemorySection) Open() io.ReadSeeker {
     return bytes.NewReader(section.data.Bytes())
+}
+
+func endianness(file *goelf.File) binary.ByteOrder {
+    switch file.Data {
+        case goelf.ELFDATA2LSB:
+            return &binary.LittleEndian
+        case goelf.ELFDATA2MSB:
+            return &binary.BigEndian
+    }
+
+    return &binary.LittleEndian
+}
+
+func wrapData(data []byte) DataOpener {
+    return func() ([]byte, error) {
+        return data, nil
+    }
+}
+
+/* a string table is just a series of null terminated strings
+ *   abc0xyz0
+ * ["abc", "xyz"]
+ */
+func readNamesFromStringTable(data []byte) []string {
+    parts := bytes.Split(data, []byte{0})
+    var out []string
+
+    for _, part := range parts {
+        out = append(out, string(part))
+    }
+    return out
+}
+
+func writeNamesToStringTable(names []string) []byte {
+    var out bytes.Buffer
+
+    for _, name := range names {
+        out.WriteString(name)
+        out.WriteByte(0)
+    }
+
+    return out.Bytes()
+}
+
+func nameIndex(names []string) uint32 {
+    /* FIXME: not particularly efficient */
+    return uint32(len(writeNamesToStringTable(names)))
 }
 
 func CreateExecutable(input *goelf.File) (*ElfFile, error) {
@@ -27,6 +75,8 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
     output.ByteOrder = input.ByteOrder
     output.Type = goelf.ET_EXEC
     output.Machine = input.Machine
+
+    endian := endianness(input)
 
     /* TODO: gnu ld chooses this address for the base of the .text section but it
      * is not yet clear why
@@ -45,6 +95,22 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
     // startingOffset := 0
 
     offsetStart := uint64(0)
+
+    /* parse out symbol names from the .strtab */
+    var symbolNames []string
+    for i, section := range input.Sections {
+        switch section.Type {
+            case goelf.SHT_STRTAB:
+                if i != nameSection {
+                    data, err := section.Data()
+                    if err != nil {
+                        return nil, err
+                    }
+
+                    symbolNames = readNamesFromStringTable(data)
+                }
+        }
+    }
 
     for i, section := range input.Sections {
         if section.Addralign != 1 {
@@ -71,13 +137,66 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
                 newSection := convertElfSection(section)
                 newSection.Offset = offsetStart
                 output.Sections = append(output.Sections, newSection)
+                /* FIXME: this should link to the same section it linked to within the input elf file */
                 newSection.Link = uint32(len(output.Sections))
+
+                data, err := newSection.Data()
+                if err != nil {
+                    return nil, err
+                }
+                symbols := parseSymbols(data, endian)
+
+                /* gnu ld adds these 3 symbols in case they don't already exist */
+
+                // __bss_start
+                symbols = append(symbols, ElfSymbol{
+                    NameIndex: nameIndex(symbolNames),
+                    Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
+                    Visibility: uint8(goelf.STV_DEFAULT),
+                    SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
+                    Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
+                    Size: 0,
+                })
+                symbolNames = append(symbolNames, "__bss_start")
+
+                // _edata
+                symbols = append(symbols, ElfSymbol{
+                    NameIndex: nameIndex(symbolNames),
+                    Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
+                    Visibility: uint8(goelf.STV_DEFAULT),
+                    SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
+                    Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
+                    Size: 0,
+                })
+                symbolNames = append(symbolNames, "_edata")
+
+                // _end
+                symbols = append(symbols, ElfSymbol{
+                    NameIndex: nameIndex(symbolNames),
+                    Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
+                    Visibility: uint8(goelf.STV_DEFAULT),
+                    SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
+                    Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
+                    Size: 0,
+                })
+                symbolNames = append(symbolNames, "_end")
+
+                serialized, err := writeSymbols(symbols, endian)
+                if err != nil {
+                    return nil, err
+                }
+                newSection.Data = wrapData(serialized)
+                newSection.Size = uint64(len(serialized))
+
                 offsetStart += newSection.Size
             case goelf.SHT_STRTAB:
                 if i != nameSection {
                     newSection := convertElfSection(section)
                     newSection.Offset = offsetStart
                     output.Sections = append(output.Sections, newSection)
+                    newData := writeNamesToStringTable(symbolNames)
+                    newSection.Data = wrapData(newData)
+                    newSection.Size = uint64(len(newData))
                     offsetStart += newSection.Size
                 }
         }
@@ -103,9 +222,7 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
         stringData.WriteByte(0)
     }
 
-    stringSection.Data = func () ([]byte, error) {
-        return stringData.Bytes(), nil
-    }
+    stringSection.Data = wrapData(stringData.Bytes())
 
     stringSection.Size = uint64(stringData.Len())
 
