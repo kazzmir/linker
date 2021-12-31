@@ -154,3 +154,16 @@ func parseSymbols(data []byte, endian binary.ByteOrder) []ElfSymbol {
 
     return out
 }
+
+func writeSymbols(symbols []ElfSymbol, endian binary.ByteOrder) ([]byte, error) {
+    var out bytes.Buffer
+
+    for _, symbol := range symbols {
+        err := binary.Write(&out, endian, &symbol)
+        if err != nil {
+            return nil, err
+        }
+    }
+
+    return out.Bytes(), nil
+}
