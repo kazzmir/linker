@@ -5,8 +5,8 @@ import (
     "flag"
     "fmt"
     "os"
-	"io"
-	"errors"
+	_ "io"
+	_ "errors"
     "debug/elf"
 
     elf2 "github.com/kazzmir/linker/lib/elf"
@@ -77,6 +77,7 @@ func link(arguments LinkerArguments) error {
 				section.Type, section.Flags, section.Addr, section.Offset, section.Size, section.Link,
 				section.Info, section.Addralign)
 
+                /*
 			if section.ReadAt != nil {
 				data := make([]byte, 128)
 				n, err := section.ReadAt(data, 0)
@@ -87,6 +88,7 @@ func link(arguments LinkerArguments) error {
 					log.Printf(" %v\n", data)
 				}
 			}
+            */
 		}
 
 		for _, program := range elfFile.Progs {

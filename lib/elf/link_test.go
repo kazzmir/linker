@@ -4,6 +4,7 @@ import (
     "testing"
     "io/ioutil"
     "os"
+    "os/exec"
     goelf "debug/elf"
 )
 
@@ -26,7 +27,7 @@ func compareBinaryFiles(expected string, actual string, testing *testing.T){
 
 func TestSimpleAsm(testing *testing.T){
     input := "../../test/asm1/x.o"
-    expected := "../../test/asm1/x"
+    // expected := "../../test/asm1/x"
 
     inputElf, err := goelf.Open(input)
     if err != nil {
@@ -51,5 +52,16 @@ func TestSimpleAsm(testing *testing.T){
         testing.Fatalf("Could not write elf output: %v", err)
     }
     
-    compareBinaryFiles(expected, actual, testing)
+    // compareBinaryFiles(expected, actual, testing)
+
+    command := exec.Command("./" + actual)
+    err = command.Run()
+    exitErr, ok := err.(*exec.ExitError)
+    if ok {
+        if exitErr.ExitCode() != 3 {
+            testing.Fatalf("%v did not run correctly. Exit code %v", actual, exitErr.ExitCode())
+        }
+    } else {
+        testing.Fatalf("%v did not run: %v", actual, err)
+    }
 }

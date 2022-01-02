@@ -370,7 +370,7 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
         Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
         Visibility: uint8(goelf.STV_DEFAULT),
         SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
-        Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
+        Value: textAddress + 0x1000,
         Size: 0,
     }, "__bss_start")
 
@@ -379,7 +379,7 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
         Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
         Visibility: uint8(goelf.STV_DEFAULT),
         SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
-        Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
+        Value: textAddress + 0x1000,
         Size: 0,
     }, "_edata")
 
@@ -388,7 +388,7 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
         Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
         Visibility: uint8(goelf.STV_DEFAULT),
         SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
-        Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
+        Value: textAddress + 0x1000,
         Size: 0,
     }, "_end")
 
