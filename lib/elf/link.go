@@ -327,27 +327,7 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
         return nil, err
     }
     
-    // startingOffset := 0
-
     offsetStart := uint64(0)
-
-    /* parse out symbol names from the .strtab */
-    /*
-    var symbolNames []string
-    for i, section := range input.Sections {
-        switch section.Type {
-            case goelf.SHT_STRTAB:
-                if i != nameSection {
-                    data, err := section.Data()
-                    if err != nil {
-                        return nil, err
-                    }
-
-                    symbolNames = readNamesFromStringTable(data)
-                }
-        }
-    }
-    */
 
     textAddress := uint64(0)
     for _, section := range input.Sections {
@@ -412,6 +392,7 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
         Size: 0,
     }, "_end")
 
+    /* FIXME: only statically linked programs have a _start symbol, otherwise it will probably be in crt0.o */
     output.Entry = symbolTable.FindSymbol("_start").Symbol.Value
 
     symbolSection, symbolNameSection, err := symbolTable.MakeSymbolSections(endian)
