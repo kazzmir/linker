@@ -4,7 +4,13 @@ import (
     goelf "debug/elf"
     "encoding/binary"
     "bytes"
+    "fmt"
+    "io"
 )
+
+func symbolType(binding goelf.SymBind, type_ goelf.SymType) uint8 {
+    return (uint8(binding) << 4) | uint8(type_)
+}
 
 /* Mirrors the structures in 'debug/elf', but the underlying data
  * can be easily changed.
@@ -142,8 +148,8 @@ type ElfSymbol struct {
 }
 
 /* read symbols out of the given bytes */
-func parseSymbols(data []byte, endian binary.ByteOrder) []ElfSymbol {
-    var out []ElfSymbol
+func parseSymbols(data []byte, endian binary.ByteOrder) []*ElfSymbol {
+    var out []*ElfSymbol
     reader := bytes.NewReader(data)
     for {
         var symbol ElfSymbol
@@ -152,22 +158,45 @@ func parseSymbols(data []byte, endian binary.ByteOrder) []ElfSymbol {
             break
         }
 
-        out = append(out, symbol)
+        out = append(out, &symbol)
     }
 
     return out
 }
 
 /* convert symbols back to a byte stream. this is basically what a .symtab is */
-func writeSymbols(symbols []ElfSymbol, endian binary.ByteOrder) ([]byte, error) {
-    var out bytes.Buffer
-
+func writeSymbols(symbols []*ElfSymbol, endian binary.ByteOrder, out io.Writer) error {
     for _, symbol := range symbols {
-        err := binary.Write(&out, endian, &symbol)
+        err := binary.Write(out, endian, symbol)
         if err != nil {
-            return nil, err
+            return err
         }
     }
 
-    return out.Bytes(), nil
+    return nil
+}
+
+func DumpSymbols(file string) error {
+    elfFile, err := goelf.Open(file)
+    if err != nil {
+        return err
+    }
+
+    converted := convertElfFile(elfFile)
+
+    for _, section := range converted.Sections {
+        switch section.Type {
+            case goelf.SHT_SYMTAB:
+                data, err := section.Data()
+                if err != nil {
+                    return err
+                }
+                symbols := parseSymbols(data, &binary.LittleEndian)
+                for _, symbol := range symbols {
+                    fmt.Printf("Symbol: %+v\n", *symbol)
+                }
+        }
+    }
+
+    return nil
 }

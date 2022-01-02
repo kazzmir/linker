@@ -8,6 +8,8 @@ import (
 	"io"
 	"errors"
     "debug/elf"
+
+    elf2 "github.com/kazzmir/linker/lib/elf"
 )
 
 type LinkerArguments struct {
@@ -35,6 +37,8 @@ func parseLinkerArguments() (LinkerArguments, error) {
 
 func link(arguments LinkerArguments) error {
     log.Printf("Linking object files %v\n", arguments.ObjectFiles)
+
+    elf2.DumpSymbols(arguments.ObjectFiles[0])
 
     for _, path := range arguments.ObjectFiles {
         elfFile, err := elf.Open(path)

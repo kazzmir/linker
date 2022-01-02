@@ -6,6 +6,7 @@ import (
     "io"
     "fmt"
     "encoding/binary"
+    "sort"
 )
 
 type MemorySection struct {
@@ -51,9 +52,11 @@ func readNamesFromStringTable(data []byte) []string {
 func writeNamesToStringTable(names []string) []byte {
     var out bytes.Buffer
 
-    for _, name := range names {
+    for i, name := range names {
         out.WriteString(name)
-        out.WriteByte(0)
+        if i < len(names) - 1 {
+            out.WriteByte(0)
+        }
     }
 
     return out.Bytes()
@@ -62,6 +65,231 @@ func writeNamesToStringTable(names []string) []byte {
 func nameIndex(names []string) uint32 {
     /* FIXME: not particularly efficient */
     return uint32(len(writeNamesToStringTable(names)))
+}
+
+func symbolName(symbol *ElfSymbol, names []string) string {
+    data := writeNamesToStringTable(names)
+    end := bytes.Index(data[symbol.NameIndex:], []byte{0})
+    if end == -1 {
+        return string(data[symbol.NameIndex:])
+    }
+    return string(data[symbol.NameIndex:symbol.NameIndex+uint32(end)])
+}
+
+type ElfSymbolName struct {
+    Symbol *ElfSymbol
+    Name string
+}
+
+type SymbolTable struct {
+    Symbols []ElfSymbolName
+}
+
+func (table *SymbolTable) AddSymbol(symbol *ElfSymbol, name string){
+    table.Symbols = append(table.Symbols, ElfSymbolName{Symbol: symbol, Name: name})
+}
+
+type SortSymbolName []ElfSymbolName
+
+func (by SortSymbolName) Len() int {
+    return len(by)
+}
+
+func (by SortSymbolName) Swap(i, j int) {
+    by[i], by[j] = by[j], by[i]
+}
+
+func (by SortSymbolName) Less(i, j int) bool {
+    return len(by[i].Name) < len(by[j].Name)
+}
+
+func sortSymbolsByName(sections []ElfSymbolName) []ElfSymbolName {
+    var out []ElfSymbolName
+    for _, section := range sections {
+        out = append(out, section)
+    }
+
+    sort.Sort(sort.Reverse(SortSymbolName(out)))
+
+    return out
+}
+
+func (table *SymbolTable) LocalSymbols() []ElfSymbolName {
+    var out []ElfSymbolName
+
+    for _, symbol := range table.Symbols {
+        if goelf.ST_BIND(symbol.Symbol.Type) == goelf.STB_LOCAL {
+            out = append(out, symbol)
+        }
+    }
+
+    return out
+}
+
+func (table *SymbolTable) GlobalSymbols() []ElfSymbolName {
+    var out []ElfSymbolName
+
+    for _, symbol := range table.Symbols {
+        if goelf.ST_BIND(symbol.Symbol.Type) == goelf.STB_GLOBAL {
+            out = append(out, symbol)
+        }
+    }
+
+    return out
+}
+
+/* produces the .symtab and .strtab sections */
+func (table *SymbolTable) MakeSymbolSections(endian binary.ByteOrder) (*ElfSection, *ElfSection, error) {
+    var data bytes.Buffer
+    var name bytes.Buffer
+
+    locals := 0
+    for _, symbol := range sortSymbolsByName(table.LocalSymbols()) {
+        locals += 1
+        outSymbol := *symbol.Symbol
+
+        index := bytes.Index(name.Bytes(), append([]byte(symbol.Name), 0))
+        if index != -1 {
+            outSymbol.NameIndex = uint32(index)
+        } else {
+            outSymbol.NameIndex = uint32(name.Len())
+            name.WriteString(symbol.Name)
+            name.WriteByte(0)
+        }
+
+        err := binary.Write(&data, endian, &outSymbol)
+        if err != nil {
+            return nil, nil, err
+        }
+    }
+
+    for _, symbol := range sortSymbolsByName(table.GlobalSymbols()) {
+        outSymbol := *symbol.Symbol
+
+        index := bytes.Index(name.Bytes(), append([]byte(symbol.Name), 0))
+        if index != -1 {
+            outSymbol.NameIndex = uint32(index)
+        } else {
+            outSymbol.NameIndex = uint32(name.Len())
+            name.WriteString(symbol.Name)
+            name.WriteByte(0)
+        }
+
+        err := binary.Write(&data, endian, &outSymbol)
+        if err != nil {
+            return nil, nil, err
+        }
+    }
+
+    symbolSection := &ElfSection{
+        Name: ".symtab",
+        Type: goelf.SHT_SYMTAB,
+        Flags: 0,
+        Addr: 0,
+        Offset: 0,
+        Size: uint64(data.Len()),
+        Link: 0,
+        Info: uint32(locals),
+        Addralign: 8, // FIXME: take from original symtab section
+        Entsize: 0x18, // FIXME: take from the original symtab section
+        FileSize: uint64(data.Len()),
+        Data: func () ([]byte, error){
+            return data.Bytes(), nil
+        },
+    }
+
+    nameData := name.Bytes()
+    nameSection := &ElfSection{
+        Name: ".strtab",
+        Type: goelf.SHT_STRTAB,
+        Flags: 0,
+        Addr: 0,
+        Offset: 0,
+        Size: uint64(len(nameData)-1),
+        Link: 0,
+        Info: 0,
+        Addralign: 1,
+        Entsize: 0,
+        FileSize: uint64(len(nameData)-1),
+        Data: func() ([]byte, error){
+            return nameData[:len(nameData)-1], nil
+        },
+    }
+
+    return symbolSection, nameSection, nil
+}
+
+func (table *SymbolTable) FindSymbol(name string) *ElfSymbolName {
+    for _, symbol := range table.Symbols {
+        if symbol.Name == name {
+            return &symbol
+        }
+    }
+
+    return nil
+}
+
+func loadSymbolStringTable(input *goelf.File) ([]byte, error) {
+    nameSection, err := findNameSection(convertElfFile(input))
+    if err != nil {
+        fmt.Printf("Warning: could not find a name section\n")
+        nameSection = -1
+    }
+
+    for i, section := range input.Sections {
+        switch section.Type {
+            case goelf.SHT_STRTAB:
+                if i != nameSection {
+                    data, err := section.Data()
+                    if err != nil {
+                        return nil, err
+                    }
+
+                    return data, nil
+                }
+        }
+    }
+
+    return nil, fmt.Errorf("Could not find a string table")
+}
+
+func getSymbolName(index uint32, data []byte) string {
+    if index >= uint32(len(data)) {
+        return ""
+    }
+
+    null := bytes.Index(data[index:], []byte{0})
+    if null == -1 {
+        return string(data[index:])
+    }
+    return string(data[index:index+uint32(null)])
+}
+
+func loadSymbolTable(input *goelf.File) (SymbolTable, error) {
+    symbolNameData, err := loadSymbolStringTable(input)
+    if err != nil {
+        return SymbolTable{}, err
+    }
+
+    var symbolTable SymbolTable
+
+    for _, section := range input.Sections {
+        switch section.Type {
+            case goelf.SHT_SYMTAB:
+                    data, err := section.Data()
+                    if err != nil {
+                        return SymbolTable{}, err
+                    }
+
+                    symbols := parseSymbols(data, endianness(input))
+
+                    for _, symbol := range symbols {
+                        symbolTable.AddSymbol(symbol, getSymbolName(symbol.NameIndex, symbolNameData))
+                    }
+        }
+    }
+
+    return symbolTable, nil
 }
 
 func CreateExecutable(input *goelf.File) (*ElfFile, error) {
@@ -83,13 +311,20 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
      */
     baseAddress := uint64(0x400000)
     /* find the _start symbol in the .text section */
-    start := uint64(0x1001)
-    output.Entry = baseAddress + start
+    // start := uint64(0x1001)
+    // output.Entry = baseAddress + start
 
+    /*
     nameSection, err := findNameSection(convertElfFile(input))
     if err != nil {
         fmt.Printf("Warning: could not find a name section\n")
         nameSection = -1
+    }
+    */
+
+    symbolTable, err := loadSymbolTable(input)
+    if err != nil {
+        return nil, err
     }
     
     // startingOffset := 0
@@ -97,6 +332,7 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
     offsetStart := uint64(0)
 
     /* parse out symbol names from the .strtab */
+    /*
     var symbolNames []string
     for i, section := range input.Sections {
         switch section.Type {
@@ -111,8 +347,10 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
                 }
         }
     }
+    */
 
-    for i, section := range input.Sections {
+    textAddress := uint64(0)
+    for _, section := range input.Sections {
         if section.Addralign != 1 {
             offsetStart = align(offsetStart, section.Addralign)
         }
@@ -130,77 +368,71 @@ func CreateExecutable(input *goelf.File) (*ElfFile, error) {
                 newSection := convertElfSection(section)
                 newSection.Addr = baseAddress + offsetStart
                 newSection.Offset = offsetStart
+                textAddress = baseAddress + offsetStart
                 newSection.Flags = goelf.SHF_EXECINSTR | goelf.SHF_ALLOC
                 output.Sections = append(output.Sections, newSection)
                 offsetStart += newSection.Size
             case goelf.SHT_SYMTAB:
-                newSection := convertElfSection(section)
-                newSection.Offset = offsetStart
-                output.Sections = append(output.Sections, newSection)
-                /* FIXME: this should link to the same section it linked to within the input elf file */
-                newSection.Link = uint32(len(output.Sections))
-
-                data, err := newSection.Data()
-                if err != nil {
-                    return nil, err
-                }
-                symbols := parseSymbols(data, endian)
-
-                /* gnu ld adds these 3 symbols in case they don't already exist */
-
-                // __bss_start
-                symbols = append(symbols, ElfSymbol{
-                    NameIndex: nameIndex(symbolNames),
-                    Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
-                    Visibility: uint8(goelf.STV_DEFAULT),
-                    SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
-                    Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
-                    Size: 0,
-                })
-                symbolNames = append(symbolNames, "__bss_start")
-
-                // _edata
-                symbols = append(symbols, ElfSymbol{
-                    NameIndex: nameIndex(symbolNames),
-                    Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
-                    Visibility: uint8(goelf.STV_DEFAULT),
-                    SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
-                    Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
-                    Size: 0,
-                })
-                symbolNames = append(symbolNames, "_edata")
-
-                // _end
-                symbols = append(symbols, ElfSymbol{
-                    NameIndex: nameIndex(symbolNames),
-                    Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
-                    Visibility: uint8(goelf.STV_DEFAULT),
-                    SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
-                    Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
-                    Size: 0,
-                })
-                symbolNames = append(symbolNames, "_end")
-
-                serialized, err := writeSymbols(symbols, endian)
-                if err != nil {
-                    return nil, err
-                }
-                newSection.Data = wrapData(serialized)
-                newSection.Size = uint64(len(serialized))
-
-                offsetStart += newSection.Size
+                break
             case goelf.SHT_STRTAB:
-                if i != nameSection {
-                    newSection := convertElfSection(section)
-                    newSection.Offset = offsetStart
-                    output.Sections = append(output.Sections, newSection)
-                    newData := writeNamesToStringTable(symbolNames)
-                    newSection.Data = wrapData(newData)
-                    newSection.Size = uint64(len(newData))
-                    offsetStart += newSection.Size
-                }
+                break
         }
     }
+
+    for _, symbol := range symbolTable.Symbols {
+        if goelf.ST_TYPE(symbol.Symbol.Type) == goelf.STT_NOTYPE {
+            symbol.Symbol.Value += textAddress
+        }
+    }
+
+    symbolTable.AddSymbol(&ElfSymbol{
+        NameIndex: 0,
+        Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
+        Visibility: uint8(goelf.STV_DEFAULT),
+        SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
+        Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
+        Size: 0,
+    }, "__bss_start")
+
+    symbolTable.AddSymbol(&ElfSymbol{
+        NameIndex: 0,
+        Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
+        Visibility: uint8(goelf.STV_DEFAULT),
+        SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
+        Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
+        Size: 0,
+    }, "_edata")
+
+    symbolTable.AddSymbol(&ElfSymbol{
+        NameIndex: 0,
+        Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
+        Visibility: uint8(goelf.STV_DEFAULT),
+        SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
+        Value: 0x402000, // FIXME: compute this. maybe its 0x1000 higher than the .text address?
+        Size: 0,
+    }, "_end")
+
+    output.Entry = symbolTable.FindSymbol("_start").Symbol.Value
+
+    symbolSection, symbolNameSection, err := symbolTable.MakeSymbolSections(endian)
+    if err != nil {
+        return nil, err
+    }
+    symbolSection.Offset = offsetStart
+    offsetStart += symbolSection.Size
+    output.Sections = append(output.Sections, symbolSection)
+    /*
+    symbolNameSection, err := symbolTable.MakeSymbolNameSection()
+    if err != nil {
+        return nil, err
+    }
+    */
+    symbolNameSection.Offset = offsetStart
+    offsetStart += symbolSection.Size
+    output.Sections = append(output.Sections, symbolNameSection)
+
+    // link the symbol section to the string table section
+    symbolSection.Link = uint32(len(output.Sections) - 1)
 
     /* put the string table section at the end like gnu ld */
     var stringSection ElfSection
