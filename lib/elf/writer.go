@@ -8,6 +8,7 @@ package elf
 
 import (
     "io"
+    "os"
     "sync/atomic"
     "errors"
     "sort"
@@ -618,6 +619,26 @@ func Write(file *ElfFile, writer io.WriteSeeker) error {
     err = writeSectionHeader(file, info, endian, writer)
     if err != nil {
         return fmt.Errorf("Error while writing section headers: %v", err)
+    }
+
+    return nil
+}
+
+func WriteExecutable(filename string, file *ElfFile) error {
+    output, err := os.Create(filename)
+    if err != nil {
+        return err
+    }
+
+    err = output.Chmod(0775)
+    if err != nil {
+        fmt.Printf("Warning: could not change permissions of '%v': %v\n", filename, err)
+    }
+
+    err = Write(file, output)
+    output.Close()
+    if err != nil {
+        return err
     }
 
     return nil

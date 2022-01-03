@@ -292,8 +292,10 @@ func loadSymbolTable(input *goelf.File) (SymbolTable, error) {
     return symbolTable, nil
 }
 
-func CreateExecutable(input *goelf.File) (*ElfFile, error) {
+func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
     var output ElfFile
+
+    input := inputs[0]
 
     output.Class = input.Class
     output.Data = input.Data

@@ -3,7 +3,6 @@ package elf
 import (
     "testing"
     "io/ioutil"
-    "os"
     "os/exec"
     goelf "debug/elf"
 )
@@ -25,43 +24,42 @@ func compareBinaryFiles(expected string, actual string, testing *testing.T){
     }
 }
 
-func TestSimpleAsm(testing *testing.T){
-    input := "../../test/asm1/x.o"
-    // expected := "../../test/asm1/x"
+func testLinkAndRun(testName string, inputs []string, exitCode int, testing *testing.T){
+    var elfFiles []*goelf.File
 
-    inputElf, err := goelf.Open(input)
-    if err != nil {
-        testing.Fatalf("Could not open object file: %v", err)
+    for _, input := range inputs {
+        inputElf, err := goelf.Open(input)
+        if err != nil {
+            testing.Fatalf("Could not open object file: %v", err)
+        }
+        elfFiles = append(elfFiles, inputElf)
     }
 
-    created, err := CreateExecutable(inputElf)
+    created, err := CreateExecutable(elfFiles)
     if err != nil {
         testing.Fatalf("Could not create executable: %v", err)
     }
 
-    actual := "test-x-asm"
-
-    output, err := os.Create(actual)
+    err = WriteExecutable(testName, created)
     if err != nil {
-        testing.Fatalf("Could not create output file: %v", err)
-    }
-    
-    err = Write(created, output)
-    output.Close()
-    if err != nil {
-        testing.Fatalf("Could not write elf output: %v", err)
+        testing.Fatalf("Could not write elf executable: %v", err)
     }
     
     // compareBinaryFiles(expected, actual, testing)
 
-    command := exec.Command("./" + actual)
+    command := exec.Command("./" + testName)
     err = command.Run()
     exitErr, ok := err.(*exec.ExitError)
     if ok {
-        if exitErr.ExitCode() != 3 {
-            testing.Fatalf("%v did not run correctly. Exit code %v", actual, exitErr.ExitCode())
+        if exitErr.ExitCode() != exitCode {
+            testing.Fatalf("%v did not run correctly. Exit code %v", testName, exitErr.ExitCode())
         }
     } else {
-        testing.Fatalf("%v did not run: %v", actual, err)
+        testing.Fatalf("%v did not run: %v", testName, err)
     }
+
+}
+
+func TestSimpleAsm(testing *testing.T){
+    testLinkAndRun("test-asm1", []string{"../../test/asm1/x.o"}, 3, testing)
 }
