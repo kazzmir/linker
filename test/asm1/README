@@ -1,0 +1,5 @@
+statically linked binary using a single source file as the input
+
+x.asm -> x.o -> x
+
+running 'x' should exit with code 3
