@@ -339,6 +339,49 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
     offsetStart := uint64(0)
     textAddress := uint64(0)
 
+    /* each elf file contains a symbol table and may have a relation table (.rela.text)
+     * The .rela.text contains relocation entries that specify how statically linked symbols
+     * should be updated in other elf files. For example, x.s contains
+     *   extern foobar
+     *   _start
+     *     call foobar
+     *
+     * In x.s the symbol 'foobar' is not defined. To produce an executable some other .o elf file
+     * must contain a definition for 'foobar'. In x.o's symbol table will be an undefined entry
+     * for 'foobar':
+     *
+     *  3: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND foobar
+     *
+     * The actual assembly code for 'call foobar' will translate the address to jump to as all 0's.
+     * These 0's must be filled in by the linker based on the relocation type in the .rela.text
+     * relocation section.
+     *
+     *  5:	e8 00 00 00 00       	callq  a <_start+0xa>
+     *
+     * The .rela.text section will contain a relocation for 'foobar'
+     *
+     *    Offset          Info           Type           Sym. Value    Sym. Name + Addend
+     * 000000000006  000300000002 R_X86_64_PC32     0000000000000000 foobar - 4
+     *
+     * Which means that 6 bytes (offset) after the start of x.o's .text section, the symbol at index 3 should
+     * be updated given the semantics of R_X86_64_PC32 (type=2). The index and type are derived from the 'info' field.
+     *
+     * The final linked code should look like
+     *
+     *  0000000000401000 <_start>:
+     *   401000:  b8 04 00 00 00          mov    $0x4,%eax
+     *   401005:  e8 06 00 00 00          callq  401010 <foobar>
+     *   40100a:  66 0f 1f 44 00 00       nopw   0x0(%rax,%rax,1)
+     *
+     *  0000000000401010 <foobar>:
+     *   401010:  bb 04 00 00 00          mov    $0x4,%ebx
+     *   401015:  b8 01 00 00 00          mov    $0x1,%eax
+     *   40101a:  cd 80                   int    $0x80
+     *   40101c:  c3                      retq
+     *
+     * Where the call to foobar uses a value of '6' because it is 6 bytes after the call instruction.
+     */
+
     var outputSymbolTable SymbolTable
 
     for _, input := range inputs {
