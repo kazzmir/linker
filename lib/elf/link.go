@@ -219,6 +219,14 @@ func (table *SymbolTable) MakeSymbolSections(endian binary.ByteOrder) (*ElfSecti
     return symbolSection, nameSection, nil
 }
 
+func (table *SymbolTable) GetSymbol(index int) *ElfSymbolName {
+    if index < 0 || index >= len(table.Symbols) {
+        return nil
+    }
+
+    return &table.Symbols[index]
+}
+
 func (table *SymbolTable) FindSymbol(name string) *ElfSymbolName {
     for _, symbol := range table.Symbols {
         if symbol.Name == name {
@@ -293,20 +301,24 @@ func loadSymbolTable(input *goelf.File) (SymbolTable, error) {
 }
 
 func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
+    if len(inputs) == 0 {
+        return nil, fmt.Errorf("need at least one elf file to link")
+    }
+
     var output ElfFile
 
-    input := inputs[0]
+    input1 := inputs[0]
 
-    output.Class = input.Class
-    output.Data = input.Data
-    output.Version = input.Version
-    output.OSABI = input.OSABI
-    output.ABIVersion = input.ABIVersion
-    output.ByteOrder = input.ByteOrder
+    output.Class = input1.Class
+    output.Data = input1.Data
+    output.Version = input1.Version
+    output.OSABI = input1.OSABI
+    output.ABIVersion = input1.ABIVersion
+    output.ByteOrder = input1.ByteOrder
     output.Type = goelf.ET_EXEC
-    output.Machine = input.Machine
+    output.Machine = input1.Machine
 
-    endian := endianness(input)
+    endian := endianness(input1)
 
     /* TODO: gnu ld chooses this address for the base of the .text section but it
      * is not yet clear why
@@ -324,19 +336,22 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
     }
     */
 
-    symbolTable, err := loadSymbolTable(input)
-    if err != nil {
-        return nil, err
-    }
-    
     offsetStart := uint64(0)
-
     textAddress := uint64(0)
-    for _, section := range input.Sections {
-        if section.Addralign != 1 {
-            offsetStart = align(offsetStart, section.Addralign)
+
+    var outputSymbolTable SymbolTable
+
+    for _, input := range inputs {
+        symbolTable, err := loadSymbolTable(input)
+        if err != nil {
+            return nil, err
         }
-        switch section.Type {
+
+        for _, section := range input.Sections {
+            if section.Addralign != 1 {
+                offsetStart = align(offsetStart, section.Addralign)
+            }
+            switch section.Type {
             case goelf.SHT_NULL:
                 newSection := convertElfSection(section)
                 newSection.Name = ""
@@ -358,16 +373,17 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
                 break
             case goelf.SHT_STRTAB:
                 break
+            }
+        }
+
+        for _, symbol := range symbolTable.Symbols {
+            if goelf.ST_TYPE(symbol.Symbol.Type) == goelf.STT_NOTYPE {
+                symbol.Symbol.Value += textAddress
+            }
         }
     }
 
-    for _, symbol := range symbolTable.Symbols {
-        if goelf.ST_TYPE(symbol.Symbol.Type) == goelf.STT_NOTYPE {
-            symbol.Symbol.Value += textAddress
-        }
-    }
-
-    symbolTable.AddSymbol(&ElfSymbol{
+    outputSymbolTable.AddSymbol(&ElfSymbol{
         NameIndex: 0,
         Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
         Visibility: uint8(goelf.STV_DEFAULT),
@@ -376,7 +392,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
         Size: 0,
     }, "__bss_start")
 
-    symbolTable.AddSymbol(&ElfSymbol{
+    outputSymbolTable.AddSymbol(&ElfSymbol{
         NameIndex: 0,
         Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
         Visibility: uint8(goelf.STV_DEFAULT),
@@ -385,7 +401,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
         Size: 0,
     }, "_edata")
 
-    symbolTable.AddSymbol(&ElfSymbol{
+    outputSymbolTable.AddSymbol(&ElfSymbol{
         NameIndex: 0,
         Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
         Visibility: uint8(goelf.STV_DEFAULT),
@@ -395,9 +411,9 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
     }, "_end")
 
     /* FIXME: only statically linked programs have a _start symbol, otherwise it will probably be in crt0.o */
-    output.Entry = symbolTable.FindSymbol("_start").Symbol.Value
+    output.Entry = outputSymbolTable.FindSymbol("_start").Symbol.Value
 
-    symbolSection, symbolNameSection, err := symbolTable.MakeSymbolSections(endian)
+    symbolSection, symbolNameSection, err := outputSymbolTable.MakeSymbolSections(endian)
     if err != nil {
         return nil, err
     }

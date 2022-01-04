@@ -63,3 +63,7 @@ func testLinkAndRun(testName string, inputs []string, exitCode int, testing *tes
 func TestSimpleAsm(testing *testing.T){
     testLinkAndRun("test-asm1", []string{"../../test/asm1/x.o"}, 3, testing)
 }
+
+func TestSimpleAsm2(testing *testing.T){
+    testLinkAndRun("test-asm2", []string{"../../test/asm2/x.o", "../../test/asm2/y.o"}, 4, testing)
+}
