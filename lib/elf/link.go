@@ -337,7 +337,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
     */
 
     offsetStart := uint64(0)
-    textAddress := uint64(0)
+    // textAddress := uint64(0)
 
     /* each elf file contains a symbol table and may have a relation table (.rela.text)
      * The .rela.text contains relocation entries that specify how statically linked symbols
@@ -384,7 +384,28 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
 
     var outputSymbolTable SymbolTable
 
+    var textSection ElfSection
+    textSection.Data = wrapData([]byte{})
+    textSection.Flags = goelf.SHF_EXECINSTR | goelf.SHF_ALLOC
+    textSection.Name = ".text"
+    textSection.Type = goelf.SHT_PROGBITS
+    textSection.Addralign = 16
+
+    offsetStart += 0x1000
+    textSectionStart := baseAddress + 0x1000
+
+    nullSection := ElfSection{
+        Name: "",
+        Addr: 0,
+        Flags: 0,
+        Offset: offsetStart,
+        Addralign: 0,
+    }
+
+    output.Sections = append(output.Sections, &nullSection)
+
     for _, input := range inputs {
+        textSectionAddress := textSectionStart
         symbolTable, err := loadSymbolTable(input)
         if err != nil {
             return nil, err
@@ -396,6 +417,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
             }
             switch section.Type {
             case goelf.SHT_NULL:
+                /*
                 newSection := convertElfSection(section)
                 newSection.Name = ""
                 newSection.Addr = 0
@@ -403,15 +425,30 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
                 newSection.Offset = offsetStart
                 newSection.Addralign = 0
                 offsetStart += 0x1000 // FIXME: are null sections always 4k?
+                textSectionStart += 0x1000
                 output.Sections = append(output.Sections, newSection)
+                */
             case goelf.SHT_PROGBITS:
                 newSection := convertElfSection(section)
+                data, err := newSection.Data()
+                if err != nil {
+                    return nil, err
+                }
+                length := textSection.Length()
+                if length % 16 != 0 {
+                    newLength := length + 16 - (length % 16)
+                    textSection.Write(make([]byte, newLength - length))
+                }
+                textSectionAddress = textSectionStart + textSection.Length()
+                textSection.Write(data)
+                /*
                 newSection.Addr = baseAddress + offsetStart
                 newSection.Offset = offsetStart
                 textAddress = baseAddress + offsetStart
                 newSection.Flags = goelf.SHF_EXECINSTR | goelf.SHF_ALLOC
-                output.Sections = append(output.Sections, newSection)
+                // output.Sections = append(output.Sections, newSection)
                 offsetStart += newSection.Size
+                */
             case goelf.SHT_SYMTAB:
                 break
             case goelf.SHT_STRTAB:
@@ -421,17 +458,29 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
 
         for _, symbol := range symbolTable.Symbols {
             if goelf.ST_TYPE(symbol.Symbol.Type) == goelf.STT_NOTYPE {
-                symbol.Symbol.Value += textAddress
+                symbol.Symbol.Value += textSectionAddress
+            }
+
+            bind := goelf.ST_BIND(symbol.Symbol.Type) 
+            if bind != goelf.STB_GLOBAL || symbol.Symbol.SectionIndex != 0 {
+                outputSymbolTable.AddSymbol(symbol.Symbol, symbol.Name)
             }
         }
     }
+
+    output.Sections = append(output.Sections, &textSection)
+
+    textSection.Addr = baseAddress + offsetStart
+    textSection.Offset = offsetStart
+    textSection.Size = textSection.Length()
+    offsetStart += textSection.Size
 
     outputSymbolTable.AddSymbol(&ElfSymbol{
         NameIndex: 0,
         Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
         Visibility: uint8(goelf.STV_DEFAULT),
         SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
-        Value: textAddress + 0x1000,
+        Value: textSectionStart + 0x1000,
         Size: 0,
     }, "__bss_start")
 
@@ -440,7 +489,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
         Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
         Visibility: uint8(goelf.STV_DEFAULT),
         SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
-        Value: textAddress + 0x1000,
+        Value: textSectionStart + 0x1000,
         Size: 0,
     }, "_edata")
 
@@ -449,7 +498,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
         Type: symbolType(goelf.STB_GLOBAL, goelf.STT_NOTYPE),
         Visibility: uint8(goelf.STV_DEFAULT),
         SectionIndex: 1, // FIXME: get this from the other symbols, it probably points at the .text section
-        Value: textAddress + 0x1000,
+        Value: textSectionStart + 0x1000,
         Size: 0,
     }, "_end")
 

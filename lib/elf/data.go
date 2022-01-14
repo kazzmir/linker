@@ -53,6 +53,31 @@ type ElfSection struct {
     Data DataOpener
 }
 
+func (section *ElfSection) Length() uint64 {
+    data, err := section.Data()
+    if err != nil {
+        return 0
+    }
+    return uint64(len(data))
+}
+
+func (section *ElfSection) Write(data []byte) uint64 {
+    old := section.Data
+    section.Data = func() ([]byte, error) {
+        oldData, err := old()
+        if err != nil {
+            return nil, err
+        }
+        
+        buffer := bytes.NewBuffer(oldData)
+        buffer.Write(data)
+
+        return buffer.Bytes(), nil
+    }
+
+    return uint64(len(data))
+}
+
 type ElfProg struct {
     Type   goelf.ProgType
     Flags  goelf.ProgFlag
