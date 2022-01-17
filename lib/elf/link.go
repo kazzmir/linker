@@ -86,6 +86,13 @@ type SymbolTable struct {
 }
 
 func (table *SymbolTable) AddSymbol(symbol *ElfSymbol, name string){
+    /* filter duplicates. FIXME: this is very slow, O(N) */
+    for _, existing := range table.Symbols {
+        if existing.Name == name && existing.Symbol.Type == symbol.Type {
+            return
+        }
+    }
+
     table.Symbols = append(table.Symbols, ElfSymbolName{Symbol: symbol, Name: name})
 }
 
