@@ -212,14 +212,14 @@ func (table *SymbolTable) MakeSymbolSections(endian binary.ByteOrder) (*ElfSecti
         Flags: 0,
         Addr: 0,
         Offset: 0,
-        Size: uint64(len(nameData)-1),
+        Size: uint64(len(nameData)),
         Link: 0,
         Info: 0,
         Addralign: 1,
         Entsize: 0,
-        FileSize: uint64(len(nameData)-1),
+        FileSize: uint64(len(nameData)),
         Data: func() ([]byte, error){
-            return nameData[:len(nameData)-1], nil
+            return nameData, nil
         },
     }
 
@@ -468,11 +468,16 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
         }
 
         for _, symbol := range symbolTable.Symbols {
-            if goelf.ST_TYPE(symbol.Symbol.Type) == goelf.STT_NOTYPE {
+            bind := goelf.ST_BIND(symbol.Symbol.Type)
+            type_ := goelf.ST_TYPE(symbol.Symbol.Type)
+            if type_ == goelf.STT_NOTYPE && bind == goelf.STB_GLOBAL {
                 symbol.Symbol.Value += textSectionAddress
             }
 
-            bind := goelf.ST_BIND(symbol.Symbol.Type) 
+            if type_ == goelf.STT_SECTION && bind == goelf.STB_LOCAL {
+                symbol.Symbol.Value += textSectionAddress
+            }
+
             if bind != goelf.STB_GLOBAL || symbol.Symbol.SectionIndex != 0 {
                 outputSymbolTable.AddSymbol(symbol.Symbol, symbol.Name)
             }
@@ -520,6 +525,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
     if err != nil {
         return nil, err
     }
+    offsetStart = align(offsetStart, symbolSection.Addralign)
     symbolSection.Offset = offsetStart
     offsetStart += symbolSection.Size
     output.Sections = append(output.Sections, symbolSection)
