@@ -307,6 +307,8 @@ func loadSymbolTable(input *goelf.File) (SymbolTable, error) {
     return symbolTable, nil
 }
 
+const X86_64_NOP = 0x90
+
 func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
     if len(inputs) == 0 {
         return nil, fmt.Errorf("need at least one elf file to link")
@@ -405,7 +407,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
         Name: "",
         Addr: 0,
         Flags: 0,
-        Offset: offsetStart,
+        Offset: 0,
         Addralign: 0,
     }
 
@@ -444,7 +446,9 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
                 length := textSection.Length()
                 if length % 16 != 0 {
                     newLength := length + 16 - (length % 16)
-                    textSection.Write(make([]byte, newLength - length))
+                    fmt.Printf("Write an extra %d bytes into the text section\n", newLength - length)
+                    // textSection.Write(make([]byte, newLength - length))
+                    textSection.Write(bytes.Repeat([]byte{X86_64_NOP}, int(newLength - length)))
                 }
                 textSectionAddress = textSectionStart + textSection.Length()
                 textSection.Write(data)
