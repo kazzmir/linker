@@ -225,3 +225,27 @@ func DumpSymbols(file string) error {
 
     return nil
 }
+
+type Relocation struct {
+    Elf64 goelf.Rela64
+}
+
+func readRelocations(section *ElfSection, endian binary.ByteOrder) ([]Relocation, error) {
+    var out []Relocation
+    data, err := section.Data()
+    if err != nil {
+        return nil, err
+    }
+    reader := bytes.NewReader(data)
+    for {
+        var relocation Relocation
+        err := binary.Read(reader, endian, &relocation.Elf64)
+        if err != nil {
+            break
+        }
+
+        out = append(out, relocation)
+    }
+
+    return out, nil
+}

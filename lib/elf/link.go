@@ -460,6 +460,16 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
                 // output.Sections = append(output.Sections, newSection)
                 offsetStart += newSection.Size
                 */
+            /* relocation section */
+            case goelf.SHT_RELA:
+                relocations, err := readRelocations(convertElfSection(section), endian)
+                if err != nil {
+                    return nil, err
+                }
+                _ = relocations
+                for _, relocation := range relocations {
+                    fmt.Printf("Relocation. Type: %x Symbol %x Offset %x Addend %x\n", relocation.Elf64.Info & 0xffffffff, (relocation.Elf64.Info >> 32) & 0xffffffff, relocation.Elf64.Off, relocation.Elf64.Addend)
+                }
             case goelf.SHT_SYMTAB:
                 break
             case goelf.SHT_STRTAB:
@@ -478,7 +488,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
                 symbol.Symbol.Value += textSectionAddress
             }
 
-            if type_ == goelf.STT_NOTYPE && bind == goelf.STB_LOCAL && symbol.Symbol.SectionIndex != 0 {
+            if type_ == goelf.STT_NOTYPE && bind == goelf.STB_LOCAL && goelf.SectionIndex(symbol.Symbol.SectionIndex) != goelf.SHN_UNDEF {
                 symbol.Symbol.Value += textSectionAddress
             }
 
@@ -486,7 +496,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
                 symbol.Symbol.Value += textSectionAddress
             }
 
-            if bind != goelf.STB_GLOBAL || symbol.Symbol.SectionIndex != 0 {
+            if bind != goelf.STB_GLOBAL || goelf.SectionIndex(symbol.Symbol.SectionIndex) != goelf.SHN_UNDEF {
                 outputSymbolTable.AddSymbol(symbol.Symbol, symbol.Name)
             }
         }
