@@ -78,6 +78,21 @@ func (section *ElfSection) Write(data []byte) uint64 {
     return uint64(len(data))
 }
 
+func (section *ElfSection) WriteInt32(offset int, value int32, endian binary.ByteOrder){
+    old := section.Data
+
+    section.Data = func() ([]byte, error) {
+        oldData, err := old()
+        if err != nil {
+            return nil, err
+        }
+
+        endian.PutUint32(oldData[offset:offset+4], uint32(value))
+
+        return oldData, nil
+    }
+}
+
 type ElfProg struct {
     Type   goelf.ProgType
     Flags  goelf.ProgFlag
@@ -226,19 +241,31 @@ func DumpSymbols(file string) error {
     return nil
 }
 
-type Relocation struct {
-    Elf64 goelf.Rela64
+type ElfSymbolName struct {
+    Symbol *ElfSymbol
+    Name string
 }
 
-func readRelocations(section *ElfSection, endian binary.ByteOrder) ([]Relocation, error) {
-    var out []Relocation
+type ElfRelocation struct {
+    Elf64 goelf.Rela64
+    TextOffset uint64
+    TextAddress uint64
+    SymbolName string
+}
+
+func (relocation *ElfRelocation) Type() int {
+    return int(relocation.Elf64.Info & 0xffffffff)
+}
+
+func readRelocations(section *ElfSection, endian binary.ByteOrder) ([]ElfRelocation, error) {
+    var out []ElfRelocation
     data, err := section.Data()
     if err != nil {
         return nil, err
     }
     reader := bytes.NewReader(data)
     for {
-        var relocation Relocation
+        var relocation ElfRelocation
         err := binary.Read(reader, endian, &relocation.Elf64)
         if err != nil {
             break

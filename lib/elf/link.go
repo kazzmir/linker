@@ -76,11 +76,6 @@ func symbolName(symbol *ElfSymbol, names []string) string {
     return string(data[symbol.NameIndex:symbol.NameIndex+uint32(end)])
 }
 
-type ElfSymbolName struct {
-    Symbol *ElfSymbol
-    Name string
-}
-
 type SymbolTable struct {
     Symbols []ElfSymbolName
 }
@@ -403,6 +398,9 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
     offsetStart += 0x1000
     textSectionStart := baseAddress + 0x1000
 
+    textSection.Addr = baseAddress + offsetStart
+    textSection.Offset = offsetStart
+
     nullSection := ElfSection{
         Name: "",
         Addr: 0,
@@ -413,6 +411,8 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
 
     output.Sections = append(output.Sections, &nullSection)
 
+    var allRelocations []ElfRelocation
+
     for _, input := range inputs {
         textSectionAddress := textSectionStart
         symbolTable, err := loadSymbolTable(input)
@@ -420,6 +420,8 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
             return nil, err
         }
 
+        currentTextAddress := uint64(0)
+        currentTextOffset := uint64(0)
         for _, section := range input.Sections {
             if section.Addralign != 1 {
                 offsetStart = align(offsetStart, section.Addralign)
@@ -443,6 +445,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
                 if err != nil {
                     return nil, err
                 }
+                currentTextAddress = textSectionAddress
                 length := textSection.Length()
                 if length % 16 != 0 {
                     newLength := length + 16 - (length % 16)
@@ -451,6 +454,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
                     textSection.Write(bytes.Repeat([]byte{X86_64_NOP}, int(newLength - length)))
                 }
                 textSectionAddress = textSectionStart + textSection.Length()
+                currentTextOffset = textSection.Length()
                 textSection.Write(data)
                 /*
                 newSection.Addr = baseAddress + offsetStart
@@ -469,6 +473,12 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
                 _ = relocations
                 for _, relocation := range relocations {
                     fmt.Printf("Relocation. Type: %x Symbol %x Offset %x Addend %x\n", relocation.Elf64.Info & 0xffffffff, (relocation.Elf64.Info >> 32) & 0xffffffff, relocation.Elf64.Off, relocation.Elf64.Addend)
+
+                    relocation.TextOffset = currentTextOffset
+                    relocation.TextAddress = currentTextAddress
+                    relocation.SymbolName = symbolTable.GetSymbol(int(relocation.Elf64.Info >> 32)).Name
+
+                    allRelocations = append(allRelocations, relocation)
                 }
             case goelf.SHT_SYMTAB:
                 break
@@ -502,10 +512,34 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
         }
     }
 
+    /*
+     * S: The value of the symbol whose index resides in the relocation entry.
+     * A: The addend used to compute the value of the relocatable field.
+     * P: The section offset or address of the storage unit being relocated
+     */
+    for _, relocation := range allRelocations {
+        switch goelf.R_X86_64(relocation.Type()) {
+            case goelf.R_X86_64_PC32: {
+                /* S + A - P */
+
+                symbol := outputSymbolTable.FindSymbol(relocation.SymbolName)
+                if symbol == nil {
+                    fmt.Printf("Could not find symbol for relocation '%v'\n", relocation.SymbolName)
+                } else {
+                    value := int64(symbol.Symbol.Value) + relocation.Elf64.Addend - int64(relocation.TextAddress + relocation.Elf64.Off)
+                    fmt.Printf("Apply x86-64 pc32 relocation to S:0x%x A:%v P:0x%x 0x%x\n", symbol.Symbol.Value, relocation.Elf64.Addend, relocation.TextAddress + relocation.Elf64.Off, value)
+                    fmt.Printf("  write at %v value=0x%x\n", relocation.TextOffset + relocation.Elf64.Off, value)
+                    textSection.WriteInt32(int(relocation.TextOffset + relocation.Elf64.Off), int32(value), endian)
+                }
+            }
+            default: {
+                fmt.Printf("Unknown relocation type: 0x%x\n", relocation.Type())
+            }
+        }
+    }
+
     output.Sections = append(output.Sections, &textSection)
 
-    textSection.Addr = baseAddress + offsetStart
-    textSection.Offset = offsetStart
     textSection.Size = textSection.Length()
     offsetStart += textSection.Size
 
