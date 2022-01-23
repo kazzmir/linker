@@ -651,3 +651,324 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
 
     return &output, nil
 }
+
+func CreateSharedLibrary(inputs []*goelf.File) (*ElfFile, error) {
+    if len(inputs) == 0 {
+        return nil, fmt.Errorf("need at least one elf file to link")
+    }
+
+    var output ElfFile
+
+    input1 := inputs[0]
+
+    output.Class = input1.Class
+    output.Data = input1.Data
+    output.Version = input1.Version
+    output.OSABI = input1.OSABI
+    output.ABIVersion = input1.ABIVersion
+    output.ByteOrder = input1.ByteOrder
+    output.Type = goelf.ET_DYN
+    output.Machine = input1.Machine
+
+    endian := endianness(input1)
+
+    /* TODO: gnu ld chooses this address for the base of the .text section but it
+     * is not yet clear why
+     */
+    baseAddress := uint64(0x400000)
+    /* find the _start symbol in the .text section */
+    // start := uint64(0x1001)
+    // output.Entry = baseAddress + start
+
+    /*
+    nameSection, err := findNameSection(convertElfFile(input))
+    if err != nil {
+        fmt.Printf("Warning: could not find a name section\n")
+        nameSection = -1
+    }
+    */
+
+    offsetStart := uint64(0)
+    // textAddress := uint64(0)
+
+    /* each elf file contains a symbol table and may have a relation table (.rela.text)
+     * The .rela.text contains relocation entries that specify how statically linked symbols
+     * should be updated in other elf files. For example, x.s contains
+     *   extern foobar
+     *   _start
+     *     call foobar
+     *
+     * In x.s the symbol 'foobar' is not defined. To produce an executable some other .o elf file
+     * must contain a definition for 'foobar'. In x.o's symbol table will be an undefined entry
+     * for 'foobar':
+     *
+     *  3: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND foobar
+     *
+     * The actual assembly code for 'call foobar' will translate the address to jump to as all 0's.
+     * These 0's must be filled in by the linker based on the relocation type in the .rela.text
+     * relocation section.
+     *
+     *  5:	e8 00 00 00 00       	callq  a <_start+0xa>
+     *
+     * The .rela.text section will contain a relocation for 'foobar'
+     *
+     *    Offset          Info           Type           Sym. Value    Sym. Name + Addend
+     * 000000000006  000300000002 R_X86_64_PC32     0000000000000000 foobar - 4
+     *
+     * Which means that 6 bytes (offset) after the start of x.o's .text section, the symbol at index 3 should
+     * be updated given the semantics of R_X86_64_PC32 (type=2). The index and type are derived from the 'info' field.
+     *
+     * The final linked code should look like
+     *
+     *  0000000000401000 <_start>:
+     *   401000:  b8 04 00 00 00          mov    $0x4,%eax
+     *   401005:  e8 06 00 00 00          callq  401010 <foobar>
+     *   40100a:  66 0f 1f 44 00 00       nopw   0x0(%rax,%rax,1)
+     *
+     *  0000000000401010 <foobar>:
+     *   401010:  bb 04 00 00 00          mov    $0x4,%ebx
+     *   401015:  b8 01 00 00 00          mov    $0x1,%eax
+     *   40101a:  cd 80                   int    $0x80
+     *   40101c:  c3                      retq
+     *
+     * Where the call to foobar uses a value of '6' because it is 6 bytes after the call instruction.
+     */
+
+    var outputSymbolTable SymbolTable
+
+    var textSection ElfSection
+    textSection.Data = wrapData([]byte{})
+    textSection.Flags = goelf.SHF_EXECINSTR | goelf.SHF_ALLOC
+    textSection.Name = ".text"
+    textSection.Type = goelf.SHT_PROGBITS
+    textSection.Addralign = 16
+
+    offsetStart += 0x1000
+    textSectionStart := baseAddress + 0x1000
+
+    textSection.Addr = baseAddress + offsetStart
+    textSection.Offset = offsetStart
+
+    nullSection := ElfSection{
+        Name: "",
+        Addr: 0,
+        Flags: 0,
+        Offset: 0,
+        Addralign: 0,
+    }
+
+    output.Sections = append(output.Sections, &nullSection)
+
+    var allRelocations []ElfRelocation
+
+    for _, input := range inputs {
+        textSectionAddress := textSectionStart
+        symbolTable, err := loadSymbolTable(input)
+        if err != nil {
+            return nil, err
+        }
+
+        currentTextAddress := uint64(0)
+        currentTextOffset := uint64(0)
+        for _, section := range input.Sections {
+            if section.Addralign != 1 {
+                offsetStart = align(offsetStart, section.Addralign)
+            }
+            switch section.Type {
+            case goelf.SHT_NULL:
+                /*
+                newSection := convertElfSection(section)
+                newSection.Name = ""
+                newSection.Addr = 0
+                newSection.Flags = 0
+                newSection.Offset = offsetStart
+                newSection.Addralign = 0
+                offsetStart += 0x1000 // FIXME: are null sections always 4k?
+                textSectionStart += 0x1000
+                output.Sections = append(output.Sections, newSection)
+                */
+            case goelf.SHT_PROGBITS:
+                newSection := convertElfSection(section)
+                data, err := newSection.Data()
+                if err != nil {
+                    return nil, err
+                }
+                currentTextAddress = textSectionAddress
+                length := textSection.Length()
+                if length % 16 != 0 {
+                    newLength := length + 16 - (length % 16)
+                    fmt.Printf("Write an extra %d bytes into the text section\n", newLength - length)
+                    // textSection.Write(make([]byte, newLength - length))
+                    textSection.Write(bytes.Repeat([]byte{X86_64_NOP}, int(newLength - length)))
+                }
+                textSectionAddress = textSectionStart + textSection.Length()
+                currentTextOffset = textSection.Length()
+                textSection.Write(data)
+                /*
+                newSection.Addr = baseAddress + offsetStart
+                newSection.Offset = offsetStart
+                textAddress = baseAddress + offsetStart
+                newSection.Flags = goelf.SHF_EXECINSTR | goelf.SHF_ALLOC
+                // output.Sections = append(output.Sections, newSection)
+                offsetStart += newSection.Size
+                */
+            /* relocation section */
+            case goelf.SHT_RELA:
+                relocations, err := readRelocations(convertElfSection(section), endian)
+                if err != nil {
+                    return nil, err
+                }
+                _ = relocations
+                for _, relocation := range relocations {
+                    fmt.Printf("Relocation. Type: %x Symbol %x Offset %x Addend %x\n", relocation.Elf64.Info & 0xffffffff, (relocation.Elf64.Info >> 32) & 0xffffffff, relocation.Elf64.Off, relocation.Elf64.Addend)
+
+                    relocation.TextOffset = currentTextOffset
+                    relocation.TextAddress = currentTextAddress
+                    relocation.SymbolName = symbolTable.GetSymbol(int(relocation.Elf64.Info >> 32)).Name
+
+                    allRelocations = append(allRelocations, relocation)
+                }
+            case goelf.SHT_SYMTAB:
+                break
+            case goelf.SHT_STRTAB:
+                break
+            }
+        }
+
+        for _, symbol := range symbolTable.Symbols {
+            bind := goelf.ST_BIND(symbol.Symbol.Type)
+            type_ := goelf.ST_TYPE(symbol.Symbol.Type)
+
+            /* FIXME: these conditions are just hacked in to make some of the test cases work,
+             * but there is probably a more general solution that works properly for all symbols.
+             */
+            if type_ == goelf.STT_NOTYPE && bind == goelf.STB_GLOBAL {
+                symbol.Symbol.Value += textSectionAddress
+            }
+
+            if type_ == goelf.STT_NOTYPE && bind == goelf.STB_LOCAL && goelf.SectionIndex(symbol.Symbol.SectionIndex) != goelf.SHN_UNDEF {
+                symbol.Symbol.Value += textSectionAddress
+            }
+
+            if type_ == goelf.STT_SECTION && bind == goelf.STB_LOCAL {
+                symbol.Symbol.Value += textSectionAddress
+            }
+
+            if bind != goelf.STB_GLOBAL || goelf.SectionIndex(symbol.Symbol.SectionIndex) != goelf.SHN_UNDEF {
+                outputSymbolTable.AddSymbol(symbol.Symbol, symbol.Name)
+            }
+        }
+    }
+
+    /*
+     * S: The value of the symbol whose index resides in the relocation entry.
+     * A: The addend used to compute the value of the relocatable field.
+     * P: The section offset or address of the storage unit being relocated
+     */
+    for _, relocation := range allRelocations {
+        switch goelf.R_X86_64(relocation.Type()) {
+            case goelf.R_X86_64_PC32: {
+                /* S + A - P */
+
+                symbol := outputSymbolTable.FindSymbol(relocation.SymbolName)
+                if symbol == nil {
+                    fmt.Printf("Could not find symbol for relocation '%v'\n", relocation.SymbolName)
+                } else {
+                    value := int64(symbol.Symbol.Value) + relocation.Elf64.Addend - int64(relocation.TextAddress + relocation.Elf64.Off)
+                    fmt.Printf("Apply x86-64 pc32 relocation to S:0x%x A:%v P:0x%x 0x%x\n", symbol.Symbol.Value, relocation.Elf64.Addend, relocation.TextAddress + relocation.Elf64.Off, value)
+                    fmt.Printf("  write at %v value=0x%x\n", relocation.TextOffset + relocation.Elf64.Off, value)
+                    textSection.WriteInt32(int(relocation.TextOffset + relocation.Elf64.Off), int32(value), endian)
+                }
+            }
+            default: {
+                fmt.Printf("Unknown relocation type: 0x%x\n", relocation.Type())
+            }
+        }
+    }
+
+    output.Sections = append(output.Sections, &textSection)
+
+    textSection.Size = textSection.Length()
+    offsetStart += textSection.Size
+
+    output.Entry = 0x1000
+
+    symbolSection, symbolNameSection, err := outputSymbolTable.MakeSymbolSections(endian)
+    if err != nil {
+        return nil, err
+    }
+    offsetStart = align(offsetStart, symbolSection.Addralign)
+    symbolSection.Offset = offsetStart
+    offsetStart += symbolSection.Size
+    output.Sections = append(output.Sections, symbolSection)
+    /*
+    symbolNameSection, err := symbolTable.MakeSymbolNameSection()
+    if err != nil {
+        return nil, err
+    }
+    */
+    symbolNameSection.Offset = offsetStart
+    offsetStart += symbolSection.Size
+    output.Sections = append(output.Sections, symbolNameSection)
+
+    // link the symbol section to the string table section
+    symbolSection.Link = uint32(len(output.Sections) - 1)
+
+    /* put the string table section at the end like gnu ld */
+    var stringSection ElfSection
+    // lastSection := output.Sections[len(output.Sections)-1]
+    output.Sections = append(output.Sections, &stringSection)
+    stringSection.Type = goelf.SHT_STRTAB
+    stringSection.Name = ".shstrtab"
+    stringSection.Addr = 0
+    stringSection.Addralign = 1
+    stringSection.Link = 0
+    stringSection.Offset = offsetStart
+    stringSection.Entsize = 0
+
+    var stringData bytes.Buffer
+
+    /* Fill name section with the names of all other sections */
+    for _, section := range output.Sections {
+        stringData.Write([]byte(section.Name))
+        stringData.WriteByte(0)
+    }
+
+    stringSection.Data = wrapData(stringData.Bytes())
+
+    stringSection.Size = uint64(stringData.Len())
+
+    /* FIXME: does this only exist if there is a null section? */
+    nullProgramLoad := ElfProg{
+        Type: goelf.PT_LOAD,
+        Flags: goelf.PF_R,
+        Off: 0,
+        Vaddr: baseAddress,
+        Paddr: baseAddress,
+        Filesz: 0xb0, // FIXME: how does this get computed?
+        Memsz: 0xb0,
+        Align: 0x1000,
+    }
+
+    output.Progs = append(output.Progs, &nullProgramLoad)
+
+    for _, codeSection := range output.Sections {
+        if codeSection.Type == goelf.SHT_PROGBITS {
+            codeProgramLoad := ElfProg{
+                Type: goelf.PT_LOAD,
+                Flags: goelf.PF_R | goelf.PF_X,
+                Off: codeSection.Offset,
+                Vaddr: baseAddress + codeSection.Offset,
+                Paddr: baseAddress + codeSection.Offset,
+                Filesz: codeSection.Size,
+                Memsz: codeSection.Size,
+                Align: 0x1000,
+            }
+            output.Progs = append(output.Progs, &codeProgramLoad)
+        }
+    }
+
+
+    return &output, nil
+
+}
