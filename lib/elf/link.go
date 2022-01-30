@@ -188,9 +188,14 @@ func (table *SymbolTable) MakeSymbolSections(endian binary.ByteOrder, dynamic bo
         symbolSectionName = ".dynsym"
     }
 
+    sectionType := goelf.SHT_SYMTAB
+    if dynamic {
+        sectionType = goelf.SHT_DYNSYM
+    }
+
     symbolSection := &ElfSection{
         Name: symbolSectionName,
-        Type: goelf.SHT_SYMTAB,
+        Type: sectionType,
         Flags: 0,
         Addr: 0,
         Offset: 0,
