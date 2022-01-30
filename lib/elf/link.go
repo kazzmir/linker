@@ -141,7 +141,7 @@ func (table *SymbolTable) GlobalSymbols() []ElfSymbolName {
 }
 
 /* produces the .symtab and .strtab sections */
-func (table *SymbolTable) MakeSymbolSections(endian binary.ByteOrder) (*ElfSection, *ElfSection, error) {
+func (table *SymbolTable) MakeSymbolSections(endian binary.ByteOrder, dynamic bool) (*ElfSection, *ElfSection, error) {
     var data bytes.Buffer
     var name bytes.Buffer
 
@@ -183,8 +183,13 @@ func (table *SymbolTable) MakeSymbolSections(endian binary.ByteOrder) (*ElfSecti
         }
     }
 
+    symbolSectionName := ".symtab"
+    if dynamic {
+        symbolSectionName = ".dynsym"
+    }
+
     symbolSection := &ElfSection{
-        Name: ".symtab",
+        Name: symbolSectionName,
         Type: goelf.SHT_SYMTAB,
         Flags: 0,
         Addr: 0,
@@ -200,9 +205,14 @@ func (table *SymbolTable) MakeSymbolSections(endian binary.ByteOrder) (*ElfSecti
         },
     }
 
+    nameSectionName := ".strtab"
+    if dynamic {
+        nameSectionName = ".dynstr"
+    }
+
     nameData := name.Bytes()
     nameSection := &ElfSection{
-        Name: ".strtab",
+        Name: nameSectionName,
         Type: goelf.SHT_STRTAB,
         Flags: 0,
         Addr: 0,
@@ -573,7 +583,7 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
     /* FIXME: only statically linked programs have a _start symbol, otherwise it will probably be in crt0.o */
     output.Entry = outputSymbolTable.FindSymbol("_start").Symbol.Value
 
-    symbolSection, symbolNameSection, err := outputSymbolTable.MakeSymbolSections(endian)
+    symbolSection, symbolNameSection, err := outputSymbolTable.MakeSymbolSections(endian, false)
     if err != nil {
         return nil, err
     }
@@ -675,7 +685,8 @@ func CreateSharedLibrary(inputs []*goelf.File) (*ElfFile, error) {
     /* TODO: gnu ld chooses this address for the base of the .text section but it
      * is not yet clear why
      */
-    baseAddress := uint64(0x400000)
+    // baseAddress := uint64(0x400000)
+    baseAddress := uint64(0)
     /* find the _start symbol in the .text section */
     // start := uint64(0x1001)
     // output.Entry = baseAddress + start
@@ -733,6 +744,8 @@ func CreateSharedLibrary(inputs []*goelf.File) (*ElfFile, error) {
      *
      * Where the call to foobar uses a value of '6' because it is 6 bytes after the call instruction.
      */
+
+    var outputDynamicSymbolTable SymbolTable
 
     var outputSymbolTable SymbolTable
 
@@ -854,6 +867,10 @@ func CreateSharedLibrary(inputs []*goelf.File) (*ElfFile, error) {
                 symbol.Symbol.Value += textSectionAddress
             }
 
+            if bind == goelf.STB_GLOBAL && type_ == goelf.STT_NOTYPE && goelf.SectionIndex(symbol.Symbol.SectionIndex) != goelf.SHN_UNDEF {
+                outputDynamicSymbolTable.AddSymbol(symbol.Symbol, symbol.Name)
+            }
+
             if bind != goelf.STB_GLOBAL || goelf.SectionIndex(symbol.Symbol.SectionIndex) != goelf.SHN_UNDEF {
                 outputSymbolTable.AddSymbol(symbol.Symbol, symbol.Name)
             }
@@ -886,6 +903,34 @@ func CreateSharedLibrary(inputs []*goelf.File) (*ElfFile, error) {
         }
     }
 
+    // this should be computed as one byte after the last program header
+    // main elf header = 64 bytes. each program header is 56 bytes, and there are N of them
+    preTextOffset := uint64(0x190)
+
+    /* create sections:
+     *   .hash
+     *   .gnu.hash
+     *   .dynsym
+     *   .dynstr
+     *   .eh_frame
+     *   .dynamic
+     */
+
+    dynamicSymbolSection, dynamicNameSection, err := outputDynamicSymbolTable.MakeSymbolSections(endian, true)
+    if err != nil {
+        return nil, err
+    }
+
+    preTextOffset = align(preTextOffset, dynamicSymbolSection.Addralign)
+    dynamicSymbolSection.Offset = preTextOffset
+    preTextOffset += dynamicSymbolSection.Size
+    output.Sections = append(output.Sections, dynamicSymbolSection)
+    dynamicSymbolSection.Link = uint32(len(output.Sections))
+
+    preTextOffset = align(preTextOffset, dynamicNameSection.Addralign)
+    dynamicNameSection.Offset = preTextOffset
+    output.Sections = append(output.Sections, dynamicNameSection)
+
     output.Sections = append(output.Sections, &textSection)
 
     textSection.Size = textSection.Length()
@@ -893,7 +938,7 @@ func CreateSharedLibrary(inputs []*goelf.File) (*ElfFile, error) {
 
     output.Entry = 0x1000
 
-    symbolSection, symbolNameSection, err := outputSymbolTable.MakeSymbolSections(endian)
+    symbolSection, symbolNameSection, err := outputSymbolTable.MakeSymbolSections(endian, false)
     if err != nil {
         return nil, err
     }
