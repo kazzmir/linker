@@ -4,6 +4,9 @@ This program should be similar to ld, gold, and others in that it can construct 
 
 Go's builtin debug/elf library is good for reading elf files but it seems I will need to write my own code to serialize elf back to a file.
 
+ELF documentation:
+  https://refspecs.linuxbase.org/elf/gabi4+/contents.html
+
 Goal 1: create an ELF for linux/x86_64 from a basic C file compiled to a .o with gcc
 Goal 2: create an ELF for linux/x86_64 from multiple .o files
 Goal 3: create an ELF for linux/x86_64 that links static libraries and dynamic libraries
