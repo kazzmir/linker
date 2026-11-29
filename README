@@ -50,9 +50,11 @@ The runtime loader must be able to find them. For shared libraries without a
 SONAME, an absolute input path works regardless of the working directory.
 
 This produces a non-PIE executable with eagerly resolved GOT entries. It
-supports ordinary function calls, GOT-based imports, and executable-local TLS
-with -ftls-model=local-exec. It does not support other TLS models, explicit
-symbol versions, or the full set of GCC driver startup files and linker scripts.
+supports ordinary function calls, GOT-based imports, shared-library addresses
+in writable data, and executable-local TLS with -ftls-model=local-exec. It
+records the default versions of imported symbols when the library provides
+them. Explicit version requests in input objects, other TLS models, and the
+full set of GCC driver startup files and linker scripts are not supported.
 
 Linking static and shared libraries in the same executable
 

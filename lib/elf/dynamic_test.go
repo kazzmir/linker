@@ -55,11 +55,21 @@ func TestDynamicExecutable(test *testing.T) {
 		return path
 	}
 	libPath := filepath.Join(dir, "libanswer.so")
-	run("-fPIC", "-shared", "-nostdlib", "-o", libPath, writeSource("answer.c", "int answer(void) { return 42; }"))
+	versionScript := writeSource("answer.map", "OLD { }; NEW { } OLD;\n")
+	run("-fPIC", "-shared", "-nostdlib", "-Wl,--version-script="+versionScript, "-o", libPath, writeSource("answer.c", `
+int old_answer(void) { return 1; }
+int new_answer(void) { return 42; }
+__asm__(".symver old_answer,answer@OLD");
+__asm__(".symver new_answer,answer@@NEW");
+int numbers[] = {1, 42};
+`))
 	lib := open(libPath)
 	mainSource := writeSource("x.c", `
 extern int puts(const char *);
 extern int answer(void);
+extern int numbers[];
+static int (*volatile imported_call)(void) = answer;
+static int *volatile imported_data = numbers + 1;
 static volatile int initialized = 42;
 static volatile char bss[8192];
 static _Thread_local volatile int tls_initialized __attribute__((aligned(64))) = 7;
@@ -73,7 +83,8 @@ __attribute__((constructor(200))) static void earlier(void) {
 }
 __attribute__((destructor)) static void finish(void) { puts("finished"); }
 int main(int argc, char **argv) {
-    if (argc != 2 || bss[8191] != 0 || answer() != initialized)
+    if (argc != 2 || bss[8191] != 0 || answer() != initialized ||
+        imported_call() != initialized || *imported_data != initialized)
         return 1;
     if (tls_initialized != 7 || tls_zero != 0 || constructor_order != 12)
         return 2;
@@ -105,6 +116,19 @@ int main(int argc, char **argv) {
 	linked := open(binaryPath)
 	if got, err := linked.ImportedLibraries(); err != nil || !reflect.DeepEqual(got, []string{libPath, "libc.so.6"}) {
 		test.Fatalf("unexpected DT_NEEDED entries: %v (%v)", got, err)
+	}
+	imports, err := linked.DynamicSymbols()
+	if err != nil {
+		test.Fatal(err)
+	}
+	var hasDefaultVersion bool
+	for _, symbol := range imports {
+		if symbol.Name == "answer" && symbol.Version == "NEW" && symbol.Library == libPath {
+			hasDefaultVersion = true
+		}
+	}
+	if !hasDefaultVersion {
+		test.Fatal("missing version requirement for answer@@NEW")
 	}
 	var hasInterp, hasDynamic, hasTLS bool
 	for _, prog := range linked.Progs {
