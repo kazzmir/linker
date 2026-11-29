@@ -30,11 +30,11 @@ type linkSymbol struct {
 	imported *goelf.Symbol
 }
 
-func (s *linkSymbol) address() uint64 {
-	if s.section == nil {
-		return s.value
+func (symbol *linkSymbol) address() uint64 {
+	if symbol.section == nil {
+		return symbol.value
 	}
-	return s.section.Addr + s.value
+	return symbol.section.Addr + symbol.value
 }
 
 type executableRelocation struct {
@@ -105,24 +105,24 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 			if err != nil {
 				return nil, fmt.Errorf("read dynamic symbols from %s: %w", name, err)
 			}
-			for i := range symbols {
-				s := &symbols[i]
-				bind, vis := goelf.ST_BIND(s.Info), goelf.ST_VISIBILITY(s.Other)
-				if s.HasVersion && (s.VersionIndex.IsHidden() || s.VersionIndex.Index() == 0) {
+			for index := range symbols {
+				symbol := &symbols[index]
+				bind, vis := goelf.ST_BIND(symbol.Info), goelf.ST_VISIBILITY(symbol.Other)
+				if symbol.HasVersion && (symbol.VersionIndex.IsHidden() || symbol.VersionIndex.Index() == 0) {
 					continue
 				}
-				if s.Section != goelf.SHN_UNDEF && (bind == goelf.STB_GLOBAL || bind == goelf.STB_WEAK) &&
+				if symbol.Section != goelf.SHN_UNDEF && (bind == goelf.STB_GLOBAL || bind == goelf.STB_WEAK) &&
 					(vis == goelf.STV_DEFAULT || vis == goelf.STV_PROTECTED) {
-					if exports[s.Name] == nil {
-						exports[s.Name] = &linkSymbol{imported: s}
+					if exports[symbol.Name] == nil {
+						exports[symbol.Name] = &linkSymbol{imported: symbol}
 					}
 				}
 			}
 		case goelf.ET_REL:
 			obj := dynamicObject{file: input, sections: make([]*ElfSection, len(input.Sections)), symtab: -1}
-			for i, sec := range input.Sections {
+			for index, sec := range input.Sections {
 				if sec.Type == goelf.SHT_SYMTAB && obj.symtab == -1 {
-					obj.symtab = i
+					obj.symtab = index
 				}
 				if sec.Flags&alloc == 0 {
 					continue
@@ -130,9 +130,9 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 				if sec.Flags&goelf.SHF_TLS != 0 || sec.Flags&goelf.SHF_WRITE != 0 && sec.Flags&goelf.SHF_EXECINSTR != 0 {
 					return nil, fmt.Errorf("unsupported section flags for %s: %v", sec.Name, sec.Flags)
 				}
-				a := max(uint64(1), sec.Addralign)
-				if a > pageSize || a&(a-1) != 0 {
-					return nil, fmt.Errorf("unsupported section alignment for %s: %d", sec.Name, a)
+				alignment := max(uint64(1), sec.Addralign)
+				if alignment > pageSize || alignment&(alignment-1) != 0 {
+					return nil, fmt.Errorf("unsupported section alignment for %s: %d", sec.Name, alignment)
 				}
 				flags := sec.Flags & (alloc | goelf.SHF_WRITE | goelf.SHF_EXECINSTR)
 				var data []byte
@@ -150,9 +150,9 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 				default:
 					return nil, fmt.Errorf("unsupported allocated section %s (%v)", sec.Name, sec.Type)
 				}
-				out := newOutputSection(sec.Name, sec.Type, flags, a, sec.Entsize, data)
+				out := newOutputSection(sec.Name, sec.Type, flags, alignment, sec.Entsize, data)
 				out.Size = sec.Size
-				obj.sections[i] = out
+				obj.sections[index] = out
 				switch {
 				case sec.Type == goelf.SHT_NOBITS:
 					bss = append(bss, out)
@@ -182,33 +182,33 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 	definitions := make(map[string]*linkSymbol)
 	weak := make(map[string]bool)
 	symbolsByObject := make([][]*linkSymbol, len(objects))
-	for i, obj := range objects {
+	for objIndex, obj := range objects {
 		syms := make([]*linkSymbol, len(obj.symbols))
-		symbolsByObject[i] = syms
-		for j, s := range obj.symbols {
-			definition := &linkSymbol{value: s.Value}
+		symbolsByObject[objIndex] = syms
+		for symIndex, symbol := range obj.symbols {
+			definition := &linkSymbol{value: symbol.Value}
 			switch {
-			case s.Section == goelf.SHN_ABS:
-			case s.Section > goelf.SHN_UNDEF && int(s.Section) < len(obj.sections) && obj.sections[s.Section] != nil:
-				definition.section = obj.sections[s.Section]
+			case symbol.Section == goelf.SHN_ABS:
+			case symbol.Section > goelf.SHN_UNDEF && int(symbol.Section) < len(obj.sections) && obj.sections[symbol.Section] != nil:
+				definition.section = obj.sections[symbol.Section]
 			default:
 				continue
 			}
-			syms[j] = definition
-			bind := goelf.ST_BIND(s.Info)
+			syms[symIndex] = definition
+			bind := goelf.ST_BIND(symbol.Info)
 			if bind != goelf.STB_GLOBAL && bind != goelf.STB_WEAK {
 				continue
 			}
-			if definitions[s.Name] != nil {
+			if definitions[symbol.Name] != nil {
 				if bind == goelf.STB_WEAK {
 					continue
 				}
-				if !weak[s.Name] {
-					return nil, fmt.Errorf("multiple definitions of %s", s.Name)
+				if !weak[symbol.Name] {
+					return nil, fmt.Errorf("multiple definitions of %s", symbol.Name)
 				}
 			}
-			definitions[s.Name] = definition
-			weak[s.Name] = bind == goelf.STB_WEAK
+			definitions[symbol.Name] = definition
+			weak[symbol.Name] = bind == goelf.STB_WEAK
 		}
 	}
 	entry := definitions["_start"]
@@ -224,7 +224,7 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 	var pltGOT []int
 	gotSlots, pltSlots := make(map[*linkSymbol]int), make(map[*linkSymbol]int)
 	zero := &linkSymbol{}
-	for i, obj := range objects {
+	for objIndex, obj := range objects {
 		for _, sec := range obj.file.Sections {
 			if sec.Type != goelf.SHT_RELA && sec.Type != goelf.SHT_REL {
 				continue
@@ -247,24 +247,24 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 				return nil, fmt.Errorf("invalid RELA size in %s", sec.Name)
 			}
 			for len(data) != 0 {
-				r := goelf.Rela64{Off: little.Uint64(data), Info: little.Uint64(data[8:]), Addend: int64(little.Uint64(data[16:]))}
+				rela := goelf.Rela64{Off: little.Uint64(data), Info: little.Uint64(data[8:]), Addend: int64(little.Uint64(data[16:]))}
 				data = data[24:]
-				typ := goelf.R_X86_64(goelf.R_TYPE64(r.Info))
+				typ := goelf.R_X86_64(goelf.R_TYPE64(rela.Info))
 				if typ == goelf.R_X86_64_NONE {
 					continue
 				}
-				index := goelf.R_SYM64(r.Info)
+				index := goelf.R_SYM64(rela.Info)
 				if int(index) >= len(obj.symbols) {
 					return nil, fmt.Errorf("invalid symbol index in %s", sec.Name)
 				}
-				s := obj.symbols[index]
-				resolved := symbolsByObject[i][index]
-				if bind := goelf.ST_BIND(s.Info); bind == goelf.STB_GLOBAL || bind == goelf.STB_WEAK {
-					resolved = definitions[s.Name]
-					if resolved == nil && s.Section == goelf.SHN_UNDEF && goelf.ST_VISIBILITY(s.Other) == goelf.STV_DEFAULT {
-						resolved = exports[s.Name]
+				symbol := obj.symbols[index]
+				resolved := symbolsByObject[objIndex][index]
+				if bind := goelf.ST_BIND(symbol.Info); bind == goelf.STB_GLOBAL || bind == goelf.STB_WEAK {
+					resolved = definitions[symbol.Name]
+					if resolved == nil && symbol.Section == goelf.SHN_UNDEF && goelf.ST_VISIBILITY(symbol.Other) == goelf.STV_DEFAULT {
+						resolved = exports[symbol.Name]
 					}
-					if resolved == nil && s.Section == goelf.SHN_UNDEF && bind == goelf.STB_WEAK {
+					if resolved == nil && symbol.Section == goelf.SHN_UNDEF && bind == goelf.STB_WEAK {
 						resolved = zero
 					}
 				}
@@ -272,7 +272,7 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 					resolved = zero
 				}
 				if resolved == nil {
-					return nil, fmt.Errorf("undefined or unsupported symbol %q in %s", s.Name, sec.Name)
+					return nil, fmt.Errorf("undefined or unsupported symbol %q in %s", symbol.Name, sec.Name)
 				}
 				usesGOT, usesPLT := false, false
 				switch typ {
@@ -283,17 +283,17 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 					if usesPLT {
 						kind := goelf.ST_TYPE(resolved.imported.Info)
 						if kind != goelf.STT_FUNC && kind != goelf.STT_GNU_IFUNC && kind != goelf.STT_NOTYPE {
-							return nil, fmt.Errorf("cannot call non-function import %s", s.Name)
+							return nil, fmt.Errorf("cannot call non-function import %s", symbol.Name)
 						}
 					}
 				case goelf.R_X86_64_PC32, goelf.R_X86_64_64, goelf.R_X86_64_32, goelf.R_X86_64_32S:
 				default:
-					return nil, fmt.Errorf("unsupported relocation %v for %s", typ, s.Name)
+					return nil, fmt.Errorf("unsupported relocation %v for %s", typ, symbol.Name)
 				}
 				if resolved.imported != nil && (!(usesGOT || usesPLT) || goelf.ST_TYPE(resolved.imported.Info) == goelf.STT_TLS) {
-					return nil, fmt.Errorf("unsupported relocation %v for import %s", typ, s.Name)
+					return nil, fmt.Errorf("unsupported relocation %v for import %s", typ, symbol.Name)
 				}
-				plan := executableRelocation{section: target, symbol: resolved, rela: r, got: -1, plt: -1}
+				plan := executableRelocation{section: target, symbol: resolved, rela: rela, got: -1, plt: -1}
 				if usesGOT || usesPLT {
 					slot, ok := gotSlots[resolved]
 					if !ok {
@@ -320,9 +320,9 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 	}
 
 	dynstr := []byte{0}
-	addString := func(s string) uint64 {
+	addString := func(name string) uint64 {
 		off := uint64(len(dynstr))
-		dynstr = append(append(dynstr, s...), 0)
+		dynstr = append(append(dynstr, name...), 0)
 		return off
 	}
 	var neededOffsets []uint64
@@ -331,13 +331,13 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 	}
 	dynsym := make([]byte, 24) // STN_UNDEF
 	var importSlots []int
-	for slot, s := range gotSymbols {
-		if s.imported == nil {
+	for slot, symbol := range gotSymbols {
+		if symbol.imported == nil {
 			continue
 		}
 		entry := make([]byte, 24)
-		little.PutUint32(entry, uint32(addString(s.imported.Name)))
-		kind := goelf.ST_TYPE(s.imported.Info)
+		little.PutUint32(entry, uint32(addString(symbol.imported.Name)))
+		kind := goelf.ST_TYPE(symbol.imported.Info)
 		if kind == goelf.STT_GNU_IFUNC {
 			kind = goelf.STT_FUNC
 		}
@@ -415,34 +415,34 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 
 	hashSec.Link, relaSec.Link = indices[symSec], indices[symSec]
 	symSec.Link, dynamic.Link = indices[strSec], indices[strSec]
-	for slot, s := range gotSymbols {
-		if s.imported == nil {
-			little.PutUint64(gotData[slot*8:], s.address())
+	for slot, symbol := range gotSymbols {
+		if symbol.imported == nil {
+			little.PutUint64(gotData[slot*8:], symbol.address())
 		}
 	}
-	for i, slot := range importSlots {
-		little.PutUint64(relaData[i*24:], gotSec.Addr+8*uint64(slot))
-		little.PutUint64(relaData[i*24+8:], uint64(i+1)<<32|uint64(goelf.R_X86_64_GLOB_DAT))
+	for index, slot := range importSlots {
+		little.PutUint64(relaData[index*24:], gotSec.Addr+8*uint64(slot))
+		little.PutUint64(relaData[index*24+8:], uint64(index+1)<<32|uint64(goelf.R_X86_64_GLOB_DAT))
 	}
-	for i, slot := range pltGOT {
-		stub := pltData[i*pltEntrySize:]
+	for index, slot := range pltGOT {
+		stub := pltData[index*pltEntrySize:]
 		// jmp *disp32(%rip); 2-byte nop. GLOB_DAT resolved the slot at startup.
 		copy(stub, []byte{0xff, 0x25, 0, 0, 0, 0, 0x66, 0x90})
-		disp := int64(gotSec.Addr+8*uint64(slot)) - int64(pltSec.Addr+uint64(i*pltEntrySize+6))
+		disp := int64(gotSec.Addr+8*uint64(slot)) - int64(pltSec.Addr+uint64(index*pltEntrySize+6))
 		if disp < math.MinInt32 || disp > math.MaxInt32 {
 			return nil, fmt.Errorf("PLT displacement out of range")
 		}
 		little.PutUint32(stub[2:], uint32(disp))
 	}
-	for _, r := range relocations {
-		addr := r.symbol.address()
-		if r.got != -1 {
-			addr = gotSec.Addr + 8*uint64(r.got)
+	for _, reloc := range relocations {
+		addr := reloc.symbol.address()
+		if reloc.got != -1 {
+			addr = gotSec.Addr + 8*uint64(reloc.got)
 		}
-		if r.plt != -1 {
-			addr = pltSec.Addr + uint64(pltEntrySize*r.plt)
+		if reloc.plt != -1 {
+			addr = pltSec.Addr + uint64(pltEntrySize*reloc.plt)
 		}
-		if err := r.apply(addr); err != nil {
+		if err := reloc.apply(addr); err != nil {
 			return nil, err
 		}
 	}
@@ -456,8 +456,8 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 		writeTag(goelf.DT_NEEDED, off)
 	}
 	values := []uint64{hashSec.Addr, symSec.Addr, symSec.Entsize, strSec.Addr, strSec.Size, relaSec.Addr, relaSec.Size, relaSec.Entsize}
-	for i, tag := range tags {
-		writeTag(tag, values[i])
+	for index, tag := range tags {
+		writeTag(tag, values[index])
 	}
 	writeTag(goelf.DT_NULL, 0)
 
@@ -472,34 +472,34 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 	return out, nil
 }
 
-func (r executableRelocation) apply(addr uint64) error {
-	data, err := r.section.Data()
+func (reloc executableRelocation) apply(addr uint64) error {
+	data, err := reloc.section.Data()
 	if err != nil {
 		return err
 	}
-	typ := goelf.R_X86_64(goelf.R_TYPE64(r.rela.Info))
+	typ := goelf.R_X86_64(goelf.R_TYPE64(reloc.rela.Info))
 	width := uint64(4)
 	if typ == goelf.R_X86_64_64 {
 		width = 8
 	}
-	off := r.rela.Off
+	off := reloc.rela.Off
 	if off > uint64(len(data)) || width > uint64(len(data))-off {
-		return fmt.Errorf("relocation %v outside %s", typ, r.section.Name)
+		return fmt.Errorf("relocation %v outside %s", typ, reloc.section.Name)
 	}
-	value := int64(addr) + r.rela.Addend
+	value := int64(addr) + reloc.rela.Addend
 	switch typ {
 	case goelf.R_X86_64_64:
 		little.PutUint64(data[off:], uint64(value))
 		return nil
 	case goelf.R_X86_64_PC32, goelf.R_X86_64_PLT32, goelf.R_X86_64_GOTPCREL, goelf.R_X86_64_GOTPCRELX, goelf.R_X86_64_REX_GOTPCRELX:
-		value -= int64(r.section.Addr + off)
+		value -= int64(reloc.section.Addr + off)
 	}
 	minValue, maxValue := int64(math.MinInt32), int64(math.MaxInt32)
 	if typ == goelf.R_X86_64_32 {
 		minValue, maxValue = 0, math.MaxUint32
 	}
 	if value < minValue || value > maxValue {
-		return fmt.Errorf("relocation %v overflows in %s", typ, r.section.Name)
+		return fmt.Errorf("relocation %v overflows in %s", typ, reloc.section.Name)
 	}
 	little.PutUint32(data[off:], uint32(value))
 	return nil

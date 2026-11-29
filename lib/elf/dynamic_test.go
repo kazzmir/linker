@@ -11,46 +11,46 @@ import (
 	"testing"
 )
 
-func TestDynamicExecutable(t *testing.T) {
+func TestDynamicExecutable(test *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		t.Skip("requires Linux x86-64")
+		test.Skip("requires Linux x86-64")
 	}
 	gcc, err := exec.LookPath("gcc")
 	if err != nil {
-		t.Skip("requires gcc")
+		test.Skip("requires gcc")
 	}
 	interpreter := "/lib64/ld-linux-x86-64.so.2"
 	if _, err := os.Stat(interpreter); err != nil {
-		t.Skip("requires the glibc interpreter")
+		test.Skip("requires the glibc interpreter")
 	}
 	run := func(args ...string) string {
-		t.Helper()
+		test.Helper()
 		data, err := exec.Command(gcc, args...).CombinedOutput()
 		if err != nil {
-			t.Fatalf("gcc %v: %v\n%s", args, err, data)
+			test.Fatalf("gcc %v: %v\n%s", args, err, data)
 		}
 		return strings.TrimSpace(string(data))
 	}
 	open := func(path string) *goelf.File {
-		t.Helper()
+		test.Helper()
 		file, err := goelf.Open(path)
 		if err != nil {
-			t.Fatal(err)
+			test.Fatal(err)
 		}
-		t.Cleanup(func() { file.Close() })
+		test.Cleanup(func() { file.Close() })
 		return file
 	}
 	crt1Path, libcPath := run("-print-file-name=crt1.o"), run("-print-file-name=libc.so.6")
 	if crt1Path == "crt1.o" || libcPath == "libc.so.6" {
-		t.Skip("requires glibc development files")
+		test.Skip("requires glibc development files")
 	}
 	crt1, libc := open(crt1Path), open(libcPath)
-	dir := t.TempDir()
+	dir := test.TempDir()
 	writeSource := func(name, source string) string {
-		t.Helper()
+		test.Helper()
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte(source), 0600); err != nil {
-			t.Fatal(err)
+			test.Fatal(err)
 		}
 		return path
 	}
@@ -73,35 +73,35 @@ int main(int argc, char **argv) {
 	run("-c", "-fPIE", "-fplt", "-o", objectPath, mainSource)
 	object := open(objectPath)
 	if _, err := CreateExecutable([]*goelf.File{object, libc}); err == nil || !strings.Contains(err.Error(), "_start") {
-		t.Fatalf("expected missing entry point error, got %v", err)
+		test.Fatalf("expected missing entry point error, got %v", err)
 	}
 	if _, err := CreateExecutable([]*goelf.File{crt1, object, libc}); err == nil || !strings.Contains(err.Error(), "answer") {
-		t.Fatalf("expected unresolved import error, got %v", err)
+		test.Fatalf("expected unresolved import error, got %v", err)
 	}
 	out, err := CreateExecutableWithOptions([]*goelf.File{crt1, object, lib, libc}, ExecutableOptions{
 		Interpreter:  interpreter,
 		LibraryPaths: map[*goelf.File]string{lib: libPath},
 	})
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
-	x := filepath.Join(dir, "x")
-	if err := WriteExecutable(x, out); err != nil {
-		t.Fatal(err)
+	binaryPath := filepath.Join(dir, "x")
+	if err := WriteExecutable(binaryPath, out); err != nil {
+		test.Fatal(err)
 	}
-	linked := open(x)
+	linked := open(binaryPath)
 	if got, err := linked.ImportedLibraries(); err != nil || !reflect.DeepEqual(got, []string{libPath, "libc.so.6"}) {
-		t.Fatalf("unexpected DT_NEEDED entries: %v (%v)", got, err)
+		test.Fatalf("unexpected DT_NEEDED entries: %v (%v)", got, err)
 	}
 	var hasInterp, hasDynamic bool
-	for _, p := range linked.Progs {
-		hasInterp = hasInterp || p.Type == goelf.PT_INTERP
-		hasDynamic = hasDynamic || p.Type == goelf.PT_DYNAMIC
+	for _, prog := range linked.Progs {
+		hasInterp = hasInterp || prog.Type == goelf.PT_INTERP
+		hasDynamic = hasDynamic || prog.Type == goelf.PT_DYNAMIC
 	}
 	if !hasInterp || !hasDynamic || linked.Section(".rela.dyn") == nil || linked.Section(".plt") == nil {
-		t.Fatal("missing dynamic loading metadata")
+		test.Fatal("missing dynamic loading metadata")
 	}
-	if got, err := exec.Command(x, "hello from libc").CombinedOutput(); err != nil || string(got) != "hello from libc\n" {
-		t.Fatalf("linked program: %v, output %q", err, got)
+	if got, err := exec.Command(binaryPath, "hello from libc").CombinedOutput(); err != nil || string(got) != "hello from libc\n" {
+		test.Fatalf("linked program: %v, output %q", err, got)
 	}
 }
