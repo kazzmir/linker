@@ -62,15 +62,20 @@ extern int puts(const char *);
 extern int answer(void);
 static volatile int initialized = 42;
 static volatile char bss[8192];
+static _Thread_local volatile int tls_initialized __attribute__((aligned(64))) = 7;
+static _Thread_local volatile int tls_zero;
 int main(int argc, char **argv) {
     if (argc != 2 || bss[8191] != 0 || answer() != initialized)
         return 1;
+    if (tls_initialized != 7 || tls_zero != 0)
+        return 2;
+    tls_zero = tls_initialized;
     bss[8191] = 1;
     puts(argv[1]);
     return 0;
 }`)
 	objectPath := filepath.Join(dir, "x.o")
-	run("-c", "-fPIE", "-fplt", "-o", objectPath, mainSource)
+	run("-c", "-fPIE", "-fplt", "-ftls-model=local-exec", "-o", objectPath, mainSource)
 	object := open(objectPath)
 	if _, err := CreateExecutable([]*goelf.File{object, libc}); err == nil || !strings.Contains(err.Error(), "_start") {
 		test.Fatalf("expected missing entry point error, got %v", err)
@@ -93,12 +98,13 @@ int main(int argc, char **argv) {
 	if got, err := linked.ImportedLibraries(); err != nil || !reflect.DeepEqual(got, []string{libPath, "libc.so.6"}) {
 		test.Fatalf("unexpected DT_NEEDED entries: %v (%v)", got, err)
 	}
-	var hasInterp, hasDynamic bool
+	var hasInterp, hasDynamic, hasTLS bool
 	for _, prog := range linked.Progs {
 		hasInterp = hasInterp || prog.Type == goelf.PT_INTERP
 		hasDynamic = hasDynamic || prog.Type == goelf.PT_DYNAMIC
+		hasTLS = hasTLS || prog.Type == goelf.PT_TLS && prog.Filesz > 0 && prog.Memsz > prog.Filesz && prog.Align >= 64
 	}
-	if !hasInterp || !hasDynamic || linked.Section(".rela.dyn") == nil || linked.Section(".plt") == nil {
+	if !hasInterp || !hasDynamic || !hasTLS || linked.Section(".rela.dyn") == nil || linked.Section(".plt") == nil {
 		test.Fatal("missing dynamic loading metadata")
 	}
 	if got, err := exec.Command(binaryPath, "hello from libc").CombinedOutput(); err != nil || string(got) != "hello from libc\n" {

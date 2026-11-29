@@ -63,7 +63,8 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	const writable = alloc | goelf.SHF_WRITE
 	const executable = alloc | goelf.SHF_EXECINSTR
 
-	var ro, rx, rw, bss []*ElfSection
+	var ro, rx, rw, bss, tdata, tbss []*ElfSection
+	var tlsAlign uint64
 	var interp *ElfSection
 	if dynamicLink {
 		interpreter := options.Interpreter
@@ -133,7 +134,8 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 				if sec.Flags&alloc == 0 {
 					continue
 				}
-				if sec.Flags&goelf.SHF_TLS != 0 || sec.Flags&goelf.SHF_WRITE != 0 && sec.Flags&goelf.SHF_EXECINSTR != 0 {
+				isTLS := sec.Flags&goelf.SHF_TLS != 0
+				if (isTLS && (!dynamicLink || sec.Flags&writable != writable)) || sec.Flags&goelf.SHF_WRITE != 0 && sec.Flags&goelf.SHF_EXECINSTR != 0 {
 					return nil, fmt.Errorf("unsupported section flags for %s: %v", sec.Name, sec.Flags)
 				}
 				alignment := max(uint64(1), sec.Addralign)
@@ -159,6 +161,16 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 				out := newOutputSection(sec.Name, sec.Type, flags, alignment, sec.Entsize, data)
 				out.Size = sec.Size
 				obj.sections[index] = out
+				if isTLS {
+					out.Flags |= goelf.SHF_TLS
+					tlsAlign = max(tlsAlign, alignment)
+					if sec.Type == goelf.SHT_NOBITS {
+						tbss = append(tbss, out)
+					} else {
+						tdata = append(tdata, out)
+					}
+					continue
+				}
 				switch {
 				case sec.Type == goelf.SHT_NOBITS:
 					bss = append(bss, out)
@@ -280,6 +292,10 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 				if resolved == nil {
 					return nil, fmt.Errorf("undefined or unsupported symbol %q in %s", symbol.Name, sec.Name)
 				}
+				localTLS := resolved.section != nil && resolved.section.Flags&goelf.SHF_TLS != 0
+				if (typ == goelf.R_X86_64_TPOFF32) != localTLS {
+					return nil, fmt.Errorf("unsupported TLS relocation %v for %s", typ, symbol.Name)
+				}
 				usesGOT, usesPLT := false, false
 				switch typ {
 				case goelf.R_X86_64_GOTPCREL, goelf.R_X86_64_GOTPCRELX, goelf.R_X86_64_REX_GOTPCRELX:
@@ -292,7 +308,7 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 							return nil, fmt.Errorf("cannot call non-function import %s", symbol.Name)
 						}
 					}
-				case goelf.R_X86_64_PC32, goelf.R_X86_64_64, goelf.R_X86_64_32, goelf.R_X86_64_32S:
+				case goelf.R_X86_64_PC32, goelf.R_X86_64_64, goelf.R_X86_64_32, goelf.R_X86_64_32S, goelf.R_X86_64_TPOFF32:
 				default:
 					return nil, fmt.Errorf("unsupported relocation %v for %s", typ, symbol.Name)
 				}
@@ -400,6 +416,9 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	if dynamicLink {
 		phCount += 2 // INTERP and DYNAMIC
 	}
+	if tlsAlign != 0 {
+		phCount++
+	}
 	out := &ElfFile{ElfFileHeader: ElfFileHeader{Class: goelf.ELFCLASS64, Data: goelf.ELFDATA2LSB, Version: goelf.EV_CURRENT, ByteOrder: little, Type: goelf.ET_EXEC, Machine: goelf.EM_X86_64}}
 	out.Sections = []*ElfSection{{}}
 	indices := make(map[*ElfSection]uint32)
@@ -427,16 +446,33 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	place(rx)
 	out.Progs = append(out.Progs, prog(goelf.PT_LOAD, goelf.PF_R|goelf.PF_X, rxStart, off-rxStart, off-rxStart, pageSize))
 	fileEnd := off
+	var tlsEndAddr uint64
+	var tlsProg *ElfProg
 	if hasWritable {
 		off = align(off, pageSize)
 		rwStart := off
 		place(rw)
-		fileEnd = off
+		if tlsAlign != 0 {
+			off = align(off, tlsAlign)
+			tlsStart := off
+			place(tdata)
+			fileEnd = off
+			place(tbss)
+			tlsProg = prog(goelf.PT_TLS, goelf.PF_R, tlsStart, fileEnd-tlsStart, off-tlsStart, tlsAlign)
+			// x86-64 places the executable's initial TLS block before the
+			// thread pointer, padded to the block's required alignment.
+			tlsEndAddr = imageBase + align(off, tlsAlign)
+		} else {
+			fileEnd = off
+		}
 		place(bss)
 		out.Progs = append(out.Progs, prog(goelf.PT_LOAD, goelf.PF_R|goelf.PF_W, rwStart, fileEnd-rwStart, off-rwStart, pageSize))
 	}
 	if dynamicLink {
 		out.Progs = append(out.Progs, prog(goelf.PT_DYNAMIC, goelf.PF_R|goelf.PF_W, dynamic.Offset, dynamic.Size, dynamic.Size, 8))
+	}
+	if tlsProg != nil {
+		out.Progs = append(out.Progs, tlsProg)
 	}
 	out.Progs = append(out.Progs, &ElfProg{Type: goelf.PT_GNU_STACK, Flags: goelf.PF_R | goelf.PF_W, Align: 16})
 	out.Entry = entry.address()
@@ -464,6 +500,9 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	for _, reloc := range relocations {
 		addr := reloc.symbol.address()
+		if goelf.R_X86_64(goelf.R_TYPE64(reloc.rela.Info)) == goelf.R_X86_64_TPOFF32 {
+			addr -= tlsEndAddr
+		}
 		if reloc.got != -1 {
 			addr = gotSec.Addr + 8*uint64(reloc.got)
 		}
