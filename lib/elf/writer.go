@@ -643,3 +643,7 @@ func WriteExecutable(filename string, file *ElfFile) error {
 
     return nil
 }
+
+func WriteSharedLibrary(filename string, file *ElfFile) error {
+    return WriteExecutable(filename, file)
+}

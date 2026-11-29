@@ -4,6 +4,9 @@ This program should be similar to ld, gold, and others in that it can construct 
 
 Go's builtin debug/elf library is good for reading elf files but it seems I will need to write my own code to serialize elf back to a file.
 
+ELF documentation:
+  https://refspecs.linuxbase.org/elf/gabi4+/contents.html
+
 Goal 1: create an ELF for linux/x86_64 from a basic C file compiled to a .o with gcc
 Goal 2: create an ELF for linux/x86_64 from multiple .o files
 Goal 3: create an ELF for linux/x86_64 that links static libraries and dynamic libraries
@@ -11,6 +14,30 @@ Goal 4: create an ELF for linux/x86_64 be able to link a real project (<pick on>
 Goal 5: create an ELF for linux/x86_64 for a large complex project, maybe chrome or firefox?
 Goal 6: create an ELF for linux/x86 or some other architecture besides just linux/x86_64
 Goal 7: create a MACHO for some darwin architecture, either arm64 or x86_64
+
+Linking an executable against glibc (Linux x86-64)
+
+Use -libc to find the system startup object (crt1.o) and glibc (libc.so.6)
+through GCC:
+
+  go build -o linker ./cmd/linker
+  gcc -c test/x.c -o test/x.o   # if starting from source
+  ./linker -output test/x -libc test/x.o
+  ./test/x
+
+Without -libc, you can pass both paths explicitly. Use the ELF library
+libc.so.6, not the libc.so linker script.
+
+The startup object supplies _start and calls libc to initialize the process
+and invoke main. The executable uses /lib64/ld-linux-x86-64.so.2 by default;
+use -dynamic-linker to select another interpreter. Shared objects are recorded
+by SONAME when present, or by the path passed on the command line otherwise.
+The runtime loader must be able to find them. For shared libraries without a
+SONAME, an absolute input path works regardless of the working directory.
+
+This produces a non-PIE executable with eagerly resolved GOT entries. It
+supports ordinary function calls and GOT-based imports, not TLS, explicit
+symbol versions, or the full set of GCC driver startup files and linker scripts.
 
 My understanding of ELF so far is that it is a binary format that is understood by the linux kernel as something that defines an executable piece of code. When the kernel is requested to start executing a new file via the exec() system call the kernel will load the file into memory and maps parts of the executable into memory (by updating the virtual memory maps). ELF also defines the starting address to set the IP register to so that the cpu can start executing code, and the kernel will set this value in the process structure.
 
