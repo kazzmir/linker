@@ -49,27 +49,31 @@ func newOutputSection(name string, typ goelf.SectionType, flags goelf.SectionFla
 	return &ElfSection{Name: name, Type: typ, Flags: flags, Addralign: alignment, Entsize: entsize, Size: size, FileSize: size, Data: wrapData(data)}
 }
 
-func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*ElfFile, error) {
+func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynamicLink bool) (*ElfFile, error) {
 	const alloc = goelf.SHF_ALLOC
 	const writable = alloc | goelf.SHF_WRITE
 	const executable = alloc | goelf.SHF_EXECINSTR
 
-	interpreter := options.Interpreter
-	if interpreter == "" {
-		interpreter = "/lib64/ld-linux-x86-64.so.2"
+	var ro, rx, rw, bss []*ElfSection
+	var interp *ElfSection
+	if dynamicLink {
+		interpreter := options.Interpreter
+		if interpreter == "" {
+			interpreter = "/lib64/ld-linux-x86-64.so.2"
+		}
+		if !filepath.IsAbs(interpreter) || strings.ContainsRune(interpreter, 0) {
+			return nil, fmt.Errorf("interpreter must be an absolute path without NUL bytes")
+		}
+		interp = newOutputSection(".interp", goelf.SHT_PROGBITS, alloc, 1, 0, []byte(interpreter+"\x00"))
+		ro = append(ro, interp)
 	}
-	if !filepath.IsAbs(interpreter) || strings.ContainsRune(interpreter, 0) {
-		return nil, fmt.Errorf("interpreter must be an absolute path without NUL bytes")
-	}
-	interp := newOutputSection(".interp", goelf.SHT_PROGBITS, alloc, 1, 0, []byte(interpreter+"\x00"))
-	ro, rx, rw, bss := []*ElfSection{interp}, []*ElfSection{}, []*ElfSection{}, []*ElfSection{}
 	var objects []dynamicObject
 	var needed []string
 	seen := make(map[string]bool)
 	exports := make(map[string]*linkSymbol)
 	for _, input := range inputs {
 		if input.Class != goelf.ELFCLASS64 || input.Machine != goelf.EM_X86_64 || input.Data != goelf.ELFDATA2LSB {
-			return nil, fmt.Errorf("dynamic linking supports only little-endian x86-64 ELF inputs")
+			return nil, fmt.Errorf("expected a little-endian x86-64 ELF input")
 		}
 		switch input.Type {
 		case goelf.ET_DYN:
@@ -213,7 +217,7 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 	}
 	entry := definitions["_start"]
 	if entry == nil || entry.section == nil || entry.section.Flags != executable || entry.value >= entry.section.Size {
-		return nil, fmt.Errorf("missing executable entry point _start (pass a startup object such as crt1.o)")
+		return nil, fmt.Errorf("missing executable entry point _start (provide an object defining it)")
 	}
 
 	// Plan relocations before layout so we know how large the GOT, PLT, and
@@ -356,9 +360,11 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 	strSec := newOutputSection(".dynstr", goelf.SHT_STRTAB, alloc, 1, 0, dynstr)
 	relaData := make([]byte, 24*len(importSlots))
 	relaSec := newOutputSection(".rela.dyn", goelf.SHT_RELA, alloc, 8, 24, relaData)
-	ro = append(ro, hashSec, symSec, strSec)
-	if len(relaData) != 0 {
-		ro = append(ro, relaSec)
+	if dynamicLink {
+		ro = append(ro, hashSec, symSec, strSec)
+		if len(relaData) != 0 {
+			ro = append(ro, relaSec)
+		}
 	}
 	gotData := make([]byte, 8*len(gotSymbols))
 	gotSec := newOutputSection(".got", goelf.SHT_PROGBITS, writable, 8, 8, gotData)
@@ -377,11 +383,21 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 	}
 	dynamicData := make([]byte, 16*(len(neededOffsets)+len(tags)+1))
 	dynamic := newOutputSection(".dynamic", goelf.SHT_DYNAMIC, writable, 8, 16, dynamicData)
-	rw = append(rw, dynamic)
+	if dynamicLink {
+		rw = append(rw, dynamic)
+	}
 
 	// The first LOAD includes the ELF/program headers; subsequent LOADs start
 	// on new pages so that executable and writable mappings never overlap.
-	const headerSize, phSize, phCount = 64, 56, 7
+	const headerSize, phSize = 64, 56
+	phCount := uint64(4) // PHDR, read-only LOAD, executable LOAD, GNU_STACK
+	hasWritable := len(rw) != 0 || len(bss) != 0
+	if hasWritable {
+		phCount++
+	}
+	if dynamicLink {
+		phCount += 2 // INTERP and DYNAMIC
+	}
 	out := &ElfFile{ElfFileHeader: ElfFileHeader{Class: goelf.ELFCLASS64, Data: goelf.ELFDATA2LSB, Version: goelf.EV_CURRENT, ByteOrder: little, Type: goelf.ET_EXEC, Machine: goelf.EM_X86_64}}
 	out.Sections = []*ElfSection{{}}
 	indices := make(map[*ElfSection]uint32)
@@ -400,17 +416,27 @@ func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*
 	}
 	out.Progs = append(out.Progs, prog(goelf.PT_PHDR, goelf.PF_R, headerSize, phSize*phCount, phSize*phCount, 8))
 	place(ro)
-	out.Progs = append(out.Progs, prog(goelf.PT_INTERP, goelf.PF_R, interp.Offset, interp.Size, interp.Size, 1), prog(goelf.PT_LOAD, goelf.PF_R, 0, off, off, pageSize))
+	if dynamicLink {
+		out.Progs = append(out.Progs, prog(goelf.PT_INTERP, goelf.PF_R, interp.Offset, interp.Size, interp.Size, 1))
+	}
+	out.Progs = append(out.Progs, prog(goelf.PT_LOAD, goelf.PF_R, 0, off, off, pageSize))
 	off = align(off, pageSize)
 	rxStart := off
 	place(rx)
 	out.Progs = append(out.Progs, prog(goelf.PT_LOAD, goelf.PF_R|goelf.PF_X, rxStart, off-rxStart, off-rxStart, pageSize))
-	off = align(off, pageSize)
-	rwStart := off
-	place(rw)
 	fileEnd := off
-	place(bss)
-	out.Progs = append(out.Progs, prog(goelf.PT_LOAD, goelf.PF_R|goelf.PF_W, rwStart, fileEnd-rwStart, off-rwStart, pageSize), prog(goelf.PT_DYNAMIC, goelf.PF_R|goelf.PF_W, dynamic.Offset, dynamic.Size, dynamic.Size, 8), &ElfProg{Type: goelf.PT_GNU_STACK, Flags: goelf.PF_R | goelf.PF_W, Align: 16})
+	if hasWritable {
+		off = align(off, pageSize)
+		rwStart := off
+		place(rw)
+		fileEnd = off
+		place(bss)
+		out.Progs = append(out.Progs, prog(goelf.PT_LOAD, goelf.PF_R|goelf.PF_W, rwStart, fileEnd-rwStart, off-rwStart, pageSize))
+	}
+	if dynamicLink {
+		out.Progs = append(out.Progs, prog(goelf.PT_DYNAMIC, goelf.PF_R|goelf.PF_W, dynamic.Offset, dynamic.Size, dynamic.Size, 8))
+	}
+	out.Progs = append(out.Progs, &ElfProg{Type: goelf.PT_GNU_STACK, Flags: goelf.PF_R | goelf.PF_W, Align: 16})
 	out.Entry = entry.address()
 
 	hashSec.Link, relaSec.Link = indices[symSec], indices[symSec]
