@@ -71,6 +71,21 @@ references introduced by newly pulled members. Repeat an earlier archive if
 a later input needs it. Thin archives, LTO objects, and archive groups are
 not supported. Shared libraries remain runtime dependencies; archives do not.
 
+Linking Linux ARM64 executables
+
+The linker supports little-endian AArch64 ELF inputs. For example, on an
+x86-64 Debian or Ubuntu host with the AArch64 GCC cross toolchain, target
+glibc development files, and qemu-user installed:
+
+  go build -o linker ./cmd/linker
+  printf 'int main(void) { return 0; }\n' | aarch64-linux-gnu-gcc -x c -fPIC -c -o main.o -
+  ./linker -output app -libc -cc aarch64-linux-gnu-gcc main.o
+  qemu-aarch64 -L /usr/aarch64-linux-gnu ./app
+
+On a native ARM64 Linux host, use gcc and run the output directly. For a
+standalone static executable, omit -libc and supply a target object defining
+_start. Output is non-PIE, with no ARM64 TLS or long-range branch veneers.
+
 
 My understanding of ELF so far is that it is a binary format that is understood by the linux kernel as something that defines an executable piece of code. When the kernel is requested to start executing a new file via the exec() system call the kernel will load the file into memory and maps parts of the executable into memory (by updating the virtual memory maps). ELF also defines the starting address to set the IP register to so that the cpu can start executing code, and the kernel will set this value in the process structure.
 
