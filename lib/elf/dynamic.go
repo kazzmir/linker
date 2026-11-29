@@ -12,9 +12,7 @@ import (
 )
 
 const (
-	imageBase    = 0x400000
-	pageSize     = 0x1000
-	pltEntrySize = 8
+	imageBase = 0x400000
 )
 
 var little = binary.LittleEndian
@@ -71,7 +69,21 @@ func arrayPriority(section *ElfSection) int {
 	return 65535
 }
 
-func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynamicLink bool) (*ElfFile, error) {
+func createELF64Executable(inputs []*goelf.File, options ExecutableOptions, dynamicLink bool) (*ElfFile, error) {
+	machine := inputs[0].Machine
+	pageSize, pltEntrySize := uint64(0x1000), 8
+	defaultInterpreter := "/lib64/ld-linux-x86-64.so.2"
+	absolute, globDat := uint32(goelf.R_X86_64_64), uint32(goelf.R_X86_64_GLOB_DAT)
+	switch machine {
+	case goelf.EM_X86_64:
+	case goelf.EM_AARCH64:
+		// Keep LOADs disjoint even on Linux ARM64 kernels with 64 KiB pages.
+		pageSize, pltEntrySize = 0x10000, 16
+		defaultInterpreter = "/lib/ld-linux-aarch64.so.1"
+		absolute, globDat = uint32(goelf.R_AARCH64_ABS64), uint32(goelf.R_AARCH64_GLOB_DAT)
+	default:
+		return nil, fmt.Errorf("unsupported ELF machine %v", machine)
+	}
 	const alloc = goelf.SHF_ALLOC
 	const writable = alloc | goelf.SHF_WRITE
 	const executable = alloc | goelf.SHF_EXECINSTR
@@ -83,7 +95,7 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	if dynamicLink {
 		interpreter := options.Interpreter
 		if interpreter == "" {
-			interpreter = "/lib64/ld-linux-x86-64.so.2"
+			interpreter = defaultInterpreter
 		}
 		if !filepath.IsAbs(interpreter) || strings.ContainsRune(interpreter, 0) {
 			return nil, fmt.Errorf("interpreter must be an absolute path without NUL bytes")
@@ -96,8 +108,8 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	seen := make(map[string]bool)
 	exports := make(map[string]*linkSymbol)
 	for _, input := range inputs {
-		if input.Class != goelf.ELFCLASS64 || input.Machine != goelf.EM_X86_64 || input.Data != goelf.ELFDATA2LSB {
-			return nil, fmt.Errorf("expected a little-endian x86-64 ELF input")
+		if input.Class != goelf.ELFCLASS64 || input.Machine != machine || input.Data != goelf.ELFDATA2LSB {
+			return nil, fmt.Errorf("expected a little-endian ELF64 input for %v, got %v/%v/%v", machine, input.Class, input.Data, input.Machine)
 		}
 		switch input.Type {
 		case goelf.ET_DYN:
@@ -149,7 +161,7 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 					continue
 				}
 				isTLS := sec.Flags&goelf.SHF_TLS != 0
-				if (isTLS && (!dynamicLink || sec.Flags&writable != writable)) || sec.Flags&goelf.SHF_WRITE != 0 && sec.Flags&goelf.SHF_EXECINSTR != 0 {
+				if (isTLS && (machine != goelf.EM_X86_64 || !dynamicLink || sec.Flags&writable != writable)) || sec.Flags&goelf.SHF_WRITE != 0 && sec.Flags&goelf.SHF_EXECINSTR != 0 {
 					return nil, fmt.Errorf("unsupported section flags for %s: %v", sec.Name, sec.Flags)
 				}
 				alignment := max(uint64(1), sec.Addralign)
@@ -291,8 +303,8 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 			for len(data) != 0 {
 				rela := goelf.Rela64{Off: little.Uint64(data), Info: little.Uint64(data[8:]), Addend: int64(little.Uint64(data[16:]))}
 				data = data[24:]
-				typ := goelf.R_X86_64(goelf.R_TYPE64(rela.Info))
-				if typ == goelf.R_X86_64_NONE {
+				code := goelf.R_TYPE64(rela.Info)
+				if code == 0 {
 					continue
 				}
 				index := goelf.R_SYM64(rela.Info)
@@ -316,30 +328,42 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 				if resolved == nil {
 					return nil, fmt.Errorf("undefined or unsupported symbol %q in %s", symbol.Name, sec.Name)
 				}
+				var typ fmt.Stringer = goelf.R_X86_64(code)
+				if machine == goelf.EM_AARCH64 {
+					typ = goelf.R_AARCH64(code)
+				}
 				localTLS := resolved.section != nil && resolved.section.Flags&goelf.SHF_TLS != 0
-				if (typ == goelf.R_X86_64_TPOFF32) != localTLS {
+				if (machine == goelf.EM_X86_64 && code == uint32(goelf.R_X86_64_TPOFF32)) != localTLS {
 					return nil, fmt.Errorf("unsupported TLS relocation %v for %s", typ, symbol.Name)
 				}
-				usesGOT, usesPLT := false, false
-				switch typ {
-				case goelf.R_X86_64_GOTPCREL, goelf.R_X86_64_GOTPCRELX, goelf.R_X86_64_REX_GOTPCRELX:
-					usesGOT = true // keep the original indirect instruction, even for local symbols
-				case goelf.R_X86_64_PLT32:
-					usesPLT = resolved.imported != nil
-					if usesPLT {
-						kind := goelf.ST_TYPE(resolved.imported.Info)
-						if kind != goelf.STT_FUNC && kind != goelf.STT_GNU_IFUNC && kind != goelf.STT_NOTYPE {
-							return nil, fmt.Errorf("cannot call non-function import %s", symbol.Name)
-						}
+				usesGOT, branch, supported := false, false, true
+				if machine == goelf.EM_AARCH64 {
+					usesGOT, branch, supported = arm64Relocation(goelf.R_AARCH64(code))
+				} else {
+					switch goelf.R_X86_64(code) {
+					case goelf.R_X86_64_GOTPCREL, goelf.R_X86_64_GOTPCRELX, goelf.R_X86_64_REX_GOTPCRELX:
+						usesGOT = true
+					case goelf.R_X86_64_PLT32:
+						branch = true
+					case goelf.R_X86_64_PC32, goelf.R_X86_64_64, goelf.R_X86_64_32, goelf.R_X86_64_32S, goelf.R_X86_64_TPOFF32:
+					default:
+						supported = false
 					}
-				case goelf.R_X86_64_PC32, goelf.R_X86_64_64, goelf.R_X86_64_32, goelf.R_X86_64_32S, goelf.R_X86_64_TPOFF32:
-				default:
+				}
+				if !supported {
 					return nil, fmt.Errorf("unsupported relocation %v for %s", typ, symbol.Name)
+				}
+				usesPLT := branch && resolved.imported != nil
+				if usesPLT {
+					kind := goelf.ST_TYPE(resolved.imported.Info)
+					if kind != goelf.STT_FUNC && kind != goelf.STT_GNU_IFUNC && kind != goelf.STT_NOTYPE {
+						return nil, fmt.Errorf("cannot call non-function import %s", symbol.Name)
+					}
 				}
 				plan := executableRelocation{section: target, symbol: resolved, rela: rela, got: -1, plt: -1}
 				if resolved.imported != nil {
 					kind := goelf.ST_TYPE(resolved.imported.Info)
-					if kind != goelf.STT_TLS && typ == goelf.R_X86_64_64 && target.Flags&goelf.SHF_WRITE != 0 && target.Flags&goelf.SHF_TLS == 0 {
+					if kind != goelf.STT_TLS && code == absolute && target.Flags&goelf.SHF_WRITE != 0 && target.Flags&goelf.SHF_TLS == 0 {
 						if rela.Off > target.Size || target.Size-rela.Off < 8 {
 							return nil, fmt.Errorf("relocation %v outside %s", typ, target.Name)
 						}
@@ -450,7 +474,7 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 		rw = append(rw, gotSec)
 	}
 	pltData := make([]byte, pltEntrySize*len(pltGOT))
-	pltSec := newOutputSection(".plt", goelf.SHT_PROGBITS, executable, 8, pltEntrySize, pltData)
+	pltSec := newOutputSection(".plt", goelf.SHT_PROGBITS, executable, uint64(pltEntrySize), uint64(pltEntrySize), pltData)
 	if len(pltData) != 0 {
 		rx = append(rx, pltSec)
 	}
@@ -493,7 +517,7 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	if tlsAlign != 0 {
 		phCount++
 	}
-	out := &ElfFile{ElfFileHeader: ElfFileHeader{Class: goelf.ELFCLASS64, Data: goelf.ELFDATA2LSB, Version: goelf.EV_CURRENT, ByteOrder: little, Type: goelf.ET_EXEC, Machine: goelf.EM_X86_64}}
+	out := &ElfFile{ElfFileHeader: ElfFileHeader{Class: goelf.ELFCLASS64, Data: goelf.ELFDATA2LSB, Version: goelf.EV_CURRENT, ByteOrder: little, Type: goelf.ET_EXEC, Machine: machine}}
 	out.Sections = []*ElfSection{{}}
 	indices := make(map[*ElfSection]uint32)
 	off := uint64(headerSize + phSize*phCount)
@@ -559,20 +583,26 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 			little.PutUint64(gotData[slot*8:], symbol.address())
 		}
 	}
-	writeRuntimeReloc := func(index int, addr uint64, symbol *linkSymbol, typ goelf.R_X86_64, addend int64) {
+	writeRuntimeReloc := func(index int, addr uint64, symbol *linkSymbol, typ uint32, addend int64) {
 		entry := relaData[index*24:]
 		little.PutUint64(entry, addr)
 		little.PutUint64(entry[8:], uint64(importIndices[symbol])<<32|uint64(typ))
 		little.PutUint64(entry[16:], uint64(addend))
 	}
 	for index, slot := range importSlots {
-		writeRuntimeReloc(index, gotSec.Addr+8*uint64(slot), gotSymbols[slot], goelf.R_X86_64_GLOB_DAT, 0)
+		writeRuntimeReloc(index, gotSec.Addr+8*uint64(slot), gotSymbols[slot], globDat, 0)
 	}
 	for index, reloc := range runtimeRelocs {
-		writeRuntimeReloc(len(importSlots)+index, reloc.section.Addr+reloc.rela.Off, reloc.symbol, goelf.R_X86_64_64, reloc.rela.Addend)
+		writeRuntimeReloc(len(importSlots)+index, reloc.section.Addr+reloc.rela.Off, reloc.symbol, absolute, reloc.rela.Addend)
 	}
 	for index, slot := range pltGOT {
 		stub := pltData[index*pltEntrySize:]
+		if machine == goelf.EM_AARCH64 {
+			if err := writeARM64PLT(stub, pltSec.Addr+uint64(index*pltEntrySize), gotSec.Addr+8*uint64(slot)); err != nil {
+				return nil, fmt.Errorf("ARM64 PLT: %w", err)
+			}
+			continue
+		}
 		// jmp *disp32(%rip); 2-byte nop. GLOB_DAT resolved the slot at startup.
 		copy(stub, []byte{0xff, 0x25, 0, 0, 0, 0, 0x66, 0x90})
 		disp := int64(gotSec.Addr+8*uint64(slot)) - int64(pltSec.Addr+uint64(index*pltEntrySize+6))
@@ -583,7 +613,7 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	for _, reloc := range relocations {
 		addr := reloc.symbol.address()
-		if goelf.R_X86_64(goelf.R_TYPE64(reloc.rela.Info)) == goelf.R_X86_64_TPOFF32 {
+		if machine == goelf.EM_X86_64 && goelf.R_X86_64(goelf.R_TYPE64(reloc.rela.Info)) == goelf.R_X86_64_TPOFF32 {
 			addr -= tlsEndAddr
 		}
 		if reloc.got != -1 {
@@ -592,7 +622,7 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 		if reloc.plt != -1 {
 			addr = pltSec.Addr + uint64(pltEntrySize*reloc.plt)
 		}
-		if err := reloc.apply(addr); err != nil {
+		if err := reloc.apply(machine, addr); err != nil {
 			return nil, err
 		}
 	}
@@ -634,17 +664,28 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	return out, nil
 }
 
-func (reloc executableRelocation) apply(addr uint64) error {
+func (reloc executableRelocation) apply(machine goelf.Machine, addr uint64) error {
 	data, err := reloc.section.Data()
 	if err != nil {
 		return err
 	}
-	typ := goelf.R_X86_64(goelf.R_TYPE64(reloc.rela.Info))
+	code := goelf.R_TYPE64(reloc.rela.Info)
+	off := reloc.rela.Off
+	if machine == goelf.EM_AARCH64 {
+		typ := goelf.R_AARCH64(code)
+		if off > uint64(len(data)) {
+			return fmt.Errorf("relocation %v outside %s", typ, reloc.section.Name)
+		}
+		if err := patchARM64(data[off:], typ, addr+uint64(reloc.rela.Addend), reloc.section.Addr+off); err != nil {
+			return fmt.Errorf("relocation %v in %s: %w", typ, reloc.section.Name, err)
+		}
+		return nil
+	}
+	typ := goelf.R_X86_64(code)
 	width := uint64(4)
 	if typ == goelf.R_X86_64_64 {
 		width = 8
 	}
-	off := reloc.rela.Off
 	if off > uint64(len(data)) || width > uint64(len(data))-off {
 		return fmt.Errorf("relocation %v outside %s", typ, reloc.section.Name)
 	}
