@@ -136,8 +136,7 @@ func lastSection(file *ElfFile) uint64 {
         * FIXME: use section.FileSize instead?
          */
         if section.Type != goelf.SHT_NOBITS {
-            /* FIXME: not sure if the address align should be included in the computation here */
-            end := section.Size + section.Offset + section.Addralign
+            end := section.Size + section.Offset
             if end > last {
                 last = end
             }
