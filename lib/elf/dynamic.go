@@ -30,6 +30,7 @@ type linkSymbol struct {
 	section  *ElfSection
 	value    uint64
 	imported *goelf.Symbol
+	library  string
 }
 
 func (symbol *linkSymbol) address() uint64 {
@@ -135,7 +136,7 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 			for index := range symbols {
 				symbol := &symbols[index]
 				if isLibraryExport(*symbol) && exports[symbol.Name] == nil {
-					exports[symbol.Name] = &linkSymbol{imported: symbol}
+					exports[symbol.Name] = &linkSymbol{imported: symbol, library: name}
 				}
 			}
 		case goelf.ET_REL:
@@ -260,7 +261,7 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	// Plan relocations before layout so we know how large the GOT, PLT, and
 	// runtime relocation table will be. Only imported GOT slots need fixups
 	// from the loader; the fixed executable base makes local slots constant.
-	var relocations []executableRelocation
+	var relocations, runtimeRelocs []executableRelocation
 	var gotSymbols []*linkSymbol
 	var pltGOT []int
 	gotSlots, pltSlots := make(map[*linkSymbol]int), make(map[*linkSymbol]int)
@@ -335,10 +336,20 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 				default:
 					return nil, fmt.Errorf("unsupported relocation %v for %s", typ, symbol.Name)
 				}
-				if resolved.imported != nil && (!(usesGOT || usesPLT) || goelf.ST_TYPE(resolved.imported.Info) == goelf.STT_TLS) {
-					return nil, fmt.Errorf("unsupported relocation %v for import %s", typ, symbol.Name)
-				}
 				plan := executableRelocation{section: target, symbol: resolved, rela: rela, got: -1, plt: -1}
+				if resolved.imported != nil {
+					kind := goelf.ST_TYPE(resolved.imported.Info)
+					if kind != goelf.STT_TLS && typ == goelf.R_X86_64_64 && target.Flags&goelf.SHF_WRITE != 0 && target.Flags&goelf.SHF_TLS == 0 {
+						if rela.Off > target.Size || target.Size-rela.Off < 8 {
+							return nil, fmt.Errorf("relocation %v outside %s", typ, target.Name)
+						}
+						runtimeRelocs = append(runtimeRelocs, plan)
+						continue
+					}
+					if kind == goelf.STT_TLS || !(usesGOT || usesPLT) {
+						return nil, fmt.Errorf("unsupported relocation %v for import %s", typ, symbol.Name)
+					}
+				}
 				if usesGOT || usesPLT {
 					slot, ok := gotSlots[resolved]
 					if !ok {
@@ -371,15 +382,21 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 		return off
 	}
 	var neededOffsets []uint64
+	libraryOffsets := make(map[string]uint64)
 	for _, name := range needed {
-		neededOffsets = append(neededOffsets, addString(name))
+		off := addString(name)
+		neededOffsets = append(neededOffsets, off)
+		libraryOffsets[name] = off
 	}
 	dynsym := make([]byte, 24) // STN_UNDEF
+	versions := newImportVersions()
 	var importSlots []int
-	for slot, symbol := range gotSymbols {
-		if symbol.imported == nil {
-			continue
+	importIndices := make(map[*linkSymbol]uint32)
+	addImport := func(symbol *linkSymbol) error {
+		if importIndices[symbol] != 0 {
+			return nil
 		}
+		importIndices[symbol] = uint32(len(dynsym) / 24)
 		entry := make([]byte, 24)
 		little.PutUint32(entry, uint32(addString(symbol.imported.Name)))
 		kind := goelf.ST_TYPE(symbol.imported.Info)
@@ -388,7 +405,20 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 		}
 		entry[4] = goelf.ST_INFO(goelf.STB_GLOBAL, kind)
 		dynsym = append(dynsym, entry...)
-		importSlots = append(importSlots, slot)
+		return versions.add(symbol.library, symbol.imported.Version)
+	}
+	for slot, symbol := range gotSymbols {
+		if symbol.imported != nil {
+			if err := addImport(symbol); err != nil {
+				return nil, err
+			}
+			importSlots = append(importSlots, slot)
+		}
+	}
+	for _, reloc := range runtimeRelocs {
+		if err := addImport(reloc.symbol); err != nil {
+			return nil, err
+		}
 	}
 	// All dynamic symbols are undefined imports. The SysV hash table has one
 	// empty bucket and a zero chain entry for each symbol, including STN_UNDEF.
@@ -398,11 +428,18 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	hashSec := newOutputSection(".hash", goelf.SHT_HASH, alloc, 4, 4, hash)
 	symSec := newOutputSection(".dynsym", goelf.SHT_DYNSYM, alloc, 8, 24, dynsym)
 	symSec.Info = 1
+	versionNeeds := versions.encodeNeeds(libraryOffsets, addString)
+	versymSec := newOutputSection(".gnu.version", goelf.SHT_GNU_VERSYM, alloc, 2, 2, versions.symbols)
+	verneedSec := newOutputSection(".gnu.version_r", goelf.SHT_GNU_VERNEED, alloc, 4, 0, versionNeeds)
+	verneedSec.Info = uint32(len(versions.libraries))
 	strSec := newOutputSection(".dynstr", goelf.SHT_STRTAB, alloc, 1, 0, dynstr)
-	relaData := make([]byte, 24*len(importSlots))
+	relaData := make([]byte, 24*(len(importSlots)+len(runtimeRelocs)))
 	relaSec := newOutputSection(".rela.dyn", goelf.SHT_RELA, alloc, 8, 24, relaData)
 	if dynamicLink {
 		ro = append(ro, hashSec, symSec, strSec)
+		if len(versionNeeds) != 0 {
+			ro = append(ro, versymSec, verneedSec)
+		}
 		if len(relaData) != 0 {
 			ro = append(ro, relaSec)
 		}
@@ -430,6 +467,9 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 			rw = append(rw, sections...)
 			tags = append(tags, addrTag, sizeTag)
 		}
+	}
+	if len(versionNeeds) != 0 {
+		tags = append(tags, goelf.DT_VERSYM, goelf.DT_VERNEED, goelf.DT_VERNEEDNUM)
 	}
 	appendArray(initArrays, goelf.DT_INIT_ARRAY, goelf.DT_INIT_ARRAYSZ)
 	appendArray(finiArrays, goelf.DT_FINI_ARRAY, goelf.DT_FINI_ARRAYSZ)
@@ -513,14 +553,23 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 
 	hashSec.Link, relaSec.Link = indices[symSec], indices[symSec]
 	symSec.Link, dynamic.Link = indices[strSec], indices[strSec]
+	versymSec.Link, verneedSec.Link = indices[symSec], indices[strSec]
 	for slot, symbol := range gotSymbols {
 		if symbol.imported == nil {
 			little.PutUint64(gotData[slot*8:], symbol.address())
 		}
 	}
+	writeRuntimeReloc := func(index int, addr uint64, symbol *linkSymbol, typ goelf.R_X86_64, addend int64) {
+		entry := relaData[index*24:]
+		little.PutUint64(entry, addr)
+		little.PutUint64(entry[8:], uint64(importIndices[symbol])<<32|uint64(typ))
+		little.PutUint64(entry[16:], uint64(addend))
+	}
 	for index, slot := range importSlots {
-		little.PutUint64(relaData[index*24:], gotSec.Addr+8*uint64(slot))
-		little.PutUint64(relaData[index*24+8:], uint64(index+1)<<32|uint64(goelf.R_X86_64_GLOB_DAT))
+		writeRuntimeReloc(index, gotSec.Addr+8*uint64(slot), gotSymbols[slot], goelf.R_X86_64_GLOB_DAT, 0)
+	}
+	for index, reloc := range runtimeRelocs {
+		writeRuntimeReloc(len(importSlots)+index, reloc.section.Addr+reloc.rela.Off, reloc.symbol, goelf.R_X86_64_64, reloc.rela.Addend)
 	}
 	for index, slot := range pltGOT {
 		stub := pltData[index*pltEntrySize:]
@@ -559,6 +608,9 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	values := []uint64{hashSec.Addr, symSec.Addr, symSec.Entsize, strSec.Addr, strSec.Size}
 	if len(relaData) != 0 {
 		values = append(values, relaSec.Addr, relaSec.Size, relaSec.Entsize)
+	}
+	if len(versionNeeds) != 0 {
+		values = append(values, versymSec.Addr, verneedSec.Addr, uint64(verneedSec.Info))
 	}
 	for _, sections := range [][]*ElfSection{initArrays, finiArrays} {
 		if len(sections) != 0 {
