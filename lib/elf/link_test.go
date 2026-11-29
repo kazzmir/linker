@@ -1,115 +1,85 @@
 package elf
 
 import (
-    "testing"
-    "io/ioutil"
-    "os/exec"
-    goelf "debug/elf"
+	goelf "debug/elf"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
 )
 
-func compareBinaryFiles(expected string, actual string, testing *testing.T){
-    originalData, err := ioutil.ReadFile(expected)
-    if err != nil {
-        testing.Fatalf("Could not read object file: %v", err)
-    }
-
-    writtenData, err := ioutil.ReadFile(actual)
-    if err != nil {
-        testing.Fatalf("Could not read object file: %v", err)
-    }
-
-    byteDifference := compareBytes(originalData, writtenData)
-    if byteDifference != -1 {
-        testing.Fatalf("%v and %v differ at byte 0x%x", expected, actual, byteDifference)
-    }
+func assembleFixture(test *testing.T, source string) *goelf.File {
+	test.Helper()
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		test.Skip("requires Linux x86-64")
+	}
+	nasm, err := exec.LookPath("nasm")
+	if err != nil {
+		test.Skip("requires nasm")
+	}
+	object := filepath.Join(test.TempDir(), "fixture.o")
+	if data, err := exec.Command(nasm, "-f", "elf64", source, "-o", object).CombinedOutput(); err != nil {
+		test.Fatalf("nasm: %v\n%s", err, data)
+	}
+	file, err := goelf.Open(object)
+	if err != nil {
+		test.Fatal(err)
+	}
+	test.Cleanup(func() { file.Close() })
+	return file
 }
 
-func testLinkAndRun(testName string, inputs []string, exitCode int, testing *testing.T){
-    var elfFiles []*goelf.File
-
-    for _, input := range inputs {
-        inputElf, err := goelf.Open(input)
-        if err != nil {
-            testing.Fatalf("Could not open object file: %v", err)
-        }
-        elfFiles = append(elfFiles, inputElf)
-    }
-
-    created, err := CreateExecutable(elfFiles)
-    if err != nil {
-        testing.Fatalf("Could not create executable: %v", err)
-    }
-
-    err = WriteExecutable(testName, created)
-    if err != nil {
-        testing.Fatalf("Could not write elf executable: %v", err)
-    }
-    
-    // compareBinaryFiles(expected, actual, testing)
-
-    command := exec.Command("./" + testName)
-    err = command.Run()
-    exitErr, ok := err.(*exec.ExitError)
-    if ok {
-        if exitErr.ExitCode() != exitCode {
-            testing.Fatalf("%v did not run correctly. Exit code %v", testName, exitErr.ExitCode())
-        }
-    } else {
-        testing.Fatalf("%v did not run: %v", testName, err)
-    }
-
+func checkExitCode(test *testing.T, command *exec.Cmd, code int) {
+	test.Helper()
+	data, err := command.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != code {
+		test.Fatalf("expected exit status %d, got %v\n%s", code, err, data)
+	}
 }
 
-func TestSimpleAsmExecutable(testing *testing.T){
-    testLinkAndRun("test-asm1", []string{"../../test/asm1/x.o"}, 3, testing)
+func testLinkAndRun(test *testing.T, exitCode int, inputs ...*goelf.File) {
+	test.Helper()
+	created, err := CreateExecutable(inputs)
+	if err != nil {
+		test.Fatal(err)
+	}
+	binaryPath := filepath.Join(test.TempDir(), "program")
+	if err := WriteExecutable(binaryPath, created); err != nil {
+		test.Fatal(err)
+	}
+	checkExitCode(test, exec.Command(binaryPath), exitCode)
 }
 
-func TestSimpleAsm2Executable(testing *testing.T){
-    testLinkAndRun("test-asm2", []string{"../../test/asm2/x.o", "../../test/asm2/y.o"}, 4, testing)
+func TestSimpleAsmExecutable(test *testing.T) {
+	testLinkAndRun(test, 3, assembleFixture(test, "../../test/asm1/x.asm"))
 }
 
-func TestSimpleAsm3SharedLibrary(testing *testing.T){
-    /* link y.o into liby.so using this codebase. then use gcc to compile x.c and link liby.so to
-     * create x, run x and it should exit with code 4.
-     */
-    
-    var elfFiles []*goelf.File
-    exitCode := 4
+func TestSimpleAsm2Executable(test *testing.T) {
+	entry := assembleFixture(test, "../../test/asm2/x.asm")
+	helper := assembleFixture(test, "../../test/asm2/y.asm")
+	testLinkAndRun(test, 4, entry, helper)
+}
 
-    inputs := []string{"../../test/asm3/y.o"}
-
-    for _, input := range inputs {
-        inputElf, err := goelf.Open(input)
-        if err != nil {
-            testing.Fatalf("Could not open object file: %v", err)
-        }
-        elfFiles = append(elfFiles, inputElf)
-    }
-
-    created, err := CreateSharedLibrary(elfFiles)
-    if err != nil {
-        testing.Fatalf("Could not create executable: %v", err)
-    }
-
-    err = WriteSharedLibrary("liby.so", created)
-    if err != nil {
-        testing.Fatalf("Could not write elf executable: %v", err)
-    }
-
-    command := exec.Command("gcc", "../../test/asm3/x.c", "-L.", "-ly", "-o", "test-x3")
-    err = command.Run()
-    if err != nil {
-        testing.Fatalf("could not invoke gcc: %v", err)
-    }
-
-    command = exec.Command("./test-x3")
-    err = command.Run()
-    exitErr, ok := err.(*exec.ExitError)
-    if ok {
-        if exitErr.ExitCode() != exitCode {
-            testing.Fatalf("%v did not run correctly. Exit code %v", "test-asm3", exitErr.ExitCode())
-        }
-    } else {
-        testing.Fatalf("%v did not run: %v", "test-asm3", err)
-    }
+func TestSimpleAsm3SharedLibrary(test *testing.T) {
+	gcc, err := exec.LookPath("gcc")
+	if err != nil {
+		test.Skip("requires gcc")
+	}
+	object := assembleFixture(test, "../../test/asm3/y.asm")
+	created, err := CreateSharedLibrary([]*goelf.File{object})
+	if err != nil {
+		test.Fatal(err)
+	}
+	dir := test.TempDir()
+	if err := WriteSharedLibrary(filepath.Join(dir, "liby.so"), created); err != nil {
+		test.Fatal(err)
+	}
+	binaryPath := filepath.Join(dir, "program")
+	command := exec.Command(gcc, "../../test/asm3/x.c", "-L"+dir, "-Wl,-rpath,"+dir, "-ly", "-o", binaryPath)
+	if data, err := command.CombinedOutput(); err != nil {
+		test.Fatalf("gcc: %v\n%s", err, data)
+	}
+	checkExitCode(test, exec.Command(binaryPath), 4)
 }

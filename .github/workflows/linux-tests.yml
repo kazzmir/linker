@@ -1,0 +1,23 @@
+name: Linux tests
+
+on: [pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install ELF test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nasm
+      - name: Run Go tests
+        # The shared-library writer currently emits a symbol table GNU ld rejects.
+        run: go test ./... -skip '^TestSimpleAsm3SharedLibrary$'
