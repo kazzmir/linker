@@ -50,7 +50,8 @@ The runtime loader must be able to find them. For shared libraries without a
 SONAME, an absolute input path works regardless of the working directory.
 
 This produces a non-PIE executable with eagerly resolved GOT entries. It
-supports ordinary function calls and GOT-based imports, not TLS, explicit
+supports ordinary function calls, GOT-based imports, and executable-local TLS
+with -ftls-model=local-exec. It does not support other TLS models, explicit
 symbol versions, or the full set of GCC driver startup files and linker scripts.
 
 Linking static and shared libraries in the same executable
@@ -67,6 +68,7 @@ members that satisfy unresolved symbols and rescans that archive for
 references introduced by newly pulled members. Repeat an earlier archive if
 a later input needs it. Thin archives, LTO objects, and archive groups are
 not supported. Shared libraries remain runtime dependencies; archives do not.
+
 
 My understanding of ELF so far is that it is a binary format that is understood by the linux kernel as something that defines an executable piece of code. When the kernel is requested to start executing a new file via the exec() system call the kernel will load the file into memory and maps parts of the executable into memory (by updating the virtual memory maps). ELF also defines the starting address to set the IP register to so that the cpu can start executing code, and the kernel will set this value in the process structure.
 
