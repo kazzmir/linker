@@ -64,10 +64,18 @@ static volatile int initialized = 42;
 static volatile char bss[8192];
 static _Thread_local volatile int tls_initialized __attribute__((aligned(64))) = 7;
 static _Thread_local volatile int tls_zero;
+static int constructor_order;
+__attribute__((constructor(300))) static void later(void) {
+    constructor_order = constructor_order * 10 + 2;
+}
+__attribute__((constructor(200))) static void earlier(void) {
+    constructor_order = constructor_order * 10 + 1;
+}
+__attribute__((destructor)) static void finish(void) { puts("finished"); }
 int main(int argc, char **argv) {
     if (argc != 2 || bss[8191] != 0 || answer() != initialized)
         return 1;
-    if (tls_initialized != 7 || tls_zero != 0)
+    if (tls_initialized != 7 || tls_zero != 0 || constructor_order != 12)
         return 2;
     tls_zero = tls_initialized;
     bss[8191] = 1;
@@ -107,7 +115,7 @@ int main(int argc, char **argv) {
 	if !hasInterp || !hasDynamic || !hasTLS || linked.Section(".rela.dyn") == nil || linked.Section(".plt") == nil {
 		test.Fatal("missing dynamic loading metadata")
 	}
-	if got, err := exec.Command(binaryPath, "hello from libc").CombinedOutput(); err != nil || string(got) != "hello from libc\n" {
+	if got, err := exec.Command(binaryPath, "hello from libc").CombinedOutput(); err != nil || string(got) != "hello from libc\nfinished\n" {
 		test.Fatalf("linked program: %v, output %q", err, got)
 	}
 }

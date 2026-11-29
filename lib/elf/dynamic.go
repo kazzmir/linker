@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -58,6 +60,16 @@ func isLibraryExport(symbol goelf.Symbol) bool {
 		(vis == goelf.STV_DEFAULT || vis == goelf.STV_PROTECTED)
 }
 
+func arrayPriority(section *ElfSection) int {
+	_, suffix, found := strings.Cut(strings.TrimPrefix(section.Name, "."), ".")
+	if found {
+		if priority, err := strconv.Atoi(suffix); err == nil && priority >= 0 && priority <= 65535 {
+			return priority
+		}
+	}
+	return 65535
+}
+
 func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynamicLink bool) (*ElfFile, error) {
 	const alloc = goelf.SHF_ALLOC
 	const writable = alloc | goelf.SHF_WRITE
@@ -65,6 +77,7 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 
 	var ro, rx, rw, bss, tdata, tbss []*ElfSection
 	var tlsAlign uint64
+	var initArrays, finiArrays []*ElfSection
 	var interp *ElfSection
 	if dynamicLink {
 		interpreter := options.Interpreter
@@ -145,6 +158,12 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 				flags := sec.Flags & (alloc | goelf.SHF_WRITE | goelf.SHF_EXECINSTR)
 				var data []byte
 				switch sec.Type {
+				case goelf.SHT_INIT_ARRAY, goelf.SHT_FINI_ARRAY:
+					if !dynamicLink || isTLS || flags != writable || alignment > 8 || sec.Size%8 != 0 {
+						return nil, fmt.Errorf("unsupported function array %s", sec.Name)
+					}
+					alignment = 8
+					fallthrough
 				case goelf.SHT_PROGBITS, goelf.SHT_NOTE:
 					var err error
 					data, err = sec.Data()
@@ -172,6 +191,10 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 					continue
 				}
 				switch {
+				case sec.Type == goelf.SHT_INIT_ARRAY:
+					initArrays = append(initArrays, out)
+				case sec.Type == goelf.SHT_FINI_ARRAY:
+					finiArrays = append(finiArrays, out)
 				case sec.Type == goelf.SHT_NOBITS:
 					bss = append(bss, out)
 				case flags == executable:
@@ -399,6 +422,17 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	if len(relaData) != 0 {
 		tags = append(tags, goelf.DT_RELA, goelf.DT_RELASZ, goelf.DT_RELAENT)
 	}
+	appendArray := func(sections []*ElfSection, addrTag, sizeTag goelf.DynTag) {
+		if len(sections) != 0 {
+			sort.SliceStable(sections, func(left, right int) bool {
+				return arrayPriority(sections[left]) < arrayPriority(sections[right])
+			})
+			rw = append(rw, sections...)
+			tags = append(tags, addrTag, sizeTag)
+		}
+	}
+	appendArray(initArrays, goelf.DT_INIT_ARRAY, goelf.DT_INIT_ARRAYSZ)
+	appendArray(finiArrays, goelf.DT_FINI_ARRAY, goelf.DT_FINI_ARRAYSZ)
 	dynamicData := make([]byte, 16*(len(neededOffsets)+len(tags)+1))
 	dynamic := newOutputSection(".dynamic", goelf.SHT_DYNAMIC, writable, 8, 16, dynamicData)
 	if dynamicLink {
@@ -522,7 +556,16 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 	for _, off := range neededOffsets {
 		writeTag(goelf.DT_NEEDED, off)
 	}
-	values := []uint64{hashSec.Addr, symSec.Addr, symSec.Entsize, strSec.Addr, strSec.Size, relaSec.Addr, relaSec.Size, relaSec.Entsize}
+	values := []uint64{hashSec.Addr, symSec.Addr, symSec.Entsize, strSec.Addr, strSec.Size}
+	if len(relaData) != 0 {
+		values = append(values, relaSec.Addr, relaSec.Size, relaSec.Entsize)
+	}
+	for _, sections := range [][]*ElfSection{initArrays, finiArrays} {
+		if len(sections) != 0 {
+			first, last := sections[0], sections[len(sections)-1]
+			values = append(values, first.Addr, last.Addr+last.Size-first.Addr)
+		}
+	}
 	for index, tag := range tags {
 		writeTag(tag, values[index])
 	}
