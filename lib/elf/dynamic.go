@@ -49,6 +49,15 @@ func newOutputSection(name string, typ goelf.SectionType, flags goelf.SectionFla
 	return &ElfSection{Name: name, Type: typ, Flags: flags, Addralign: alignment, Entsize: entsize, Size: size, FileSize: size, Data: wrapData(data)}
 }
 
+func isLibraryExport(symbol goelf.Symbol) bool {
+	if symbol.HasVersion && (symbol.VersionIndex.IsHidden() || symbol.VersionIndex.Index() == 0) {
+		return false
+	}
+	bind, vis := goelf.ST_BIND(symbol.Info), goelf.ST_VISIBILITY(symbol.Other)
+	return symbol.Section != goelf.SHN_UNDEF && (bind == goelf.STB_GLOBAL || bind == goelf.STB_WEAK) &&
+		(vis == goelf.STV_DEFAULT || vis == goelf.STV_PROTECTED)
+}
+
 func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynamicLink bool) (*ElfFile, error) {
 	const alloc = goelf.SHF_ALLOC
 	const writable = alloc | goelf.SHF_WRITE
@@ -111,15 +120,8 @@ func createX86Executable(inputs []*goelf.File, options ExecutableOptions, dynami
 			}
 			for index := range symbols {
 				symbol := &symbols[index]
-				bind, vis := goelf.ST_BIND(symbol.Info), goelf.ST_VISIBILITY(symbol.Other)
-				if symbol.HasVersion && (symbol.VersionIndex.IsHidden() || symbol.VersionIndex.Index() == 0) {
-					continue
-				}
-				if symbol.Section != goelf.SHN_UNDEF && (bind == goelf.STB_GLOBAL || bind == goelf.STB_WEAK) &&
-					(vis == goelf.STV_DEFAULT || vis == goelf.STV_PROTECTED) {
-					if exports[symbol.Name] == nil {
-						exports[symbol.Name] = &linkSymbol{imported: symbol}
-					}
+				if isLibraryExport(*symbol) && exports[symbol.Name] == nil {
+					exports[symbol.Name] = &linkSymbol{imported: symbol}
 				}
 			}
 		case goelf.ET_REL:

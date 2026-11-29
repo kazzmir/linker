@@ -53,6 +53,21 @@ This produces a non-PIE executable with eagerly resolved GOT entries. It
 supports ordinary function calls and GOT-based imports, not TLS, explicit
 symbol versions, or the full set of GCC driver startup files and linker scripts.
 
+Linking static and shared libraries in the same executable
+
+Pass regular ar archives (.a) and ELF shared libraries (.so) by path. For
+example, with main.o calling functions in helper.o and libextra.so:
+
+  ar rcs libhelper.a helper.o
+  ./linker -output app -libc main.o libhelper.a "$PWD/libextra.so"
+  ./app
+
+Place an archive after the inputs that reference it. The linker pulls only
+members that satisfy unresolved symbols and rescans that archive for
+references introduced by newly pulled members. Repeat an earlier archive if
+a later input needs it. Thin archives, LTO objects, and archive groups are
+not supported. Shared libraries remain runtime dependencies; archives do not.
+
 My understanding of ELF so far is that it is a binary format that is understood by the linux kernel as something that defines an executable piece of code. When the kernel is requested to start executing a new file via the exec() system call the kernel will load the file into memory and maps parts of the executable into memory (by updating the virtual memory maps). ELF also defines the starting address to set the IP register to so that the cpu can start executing code, and the kernel will set this value in the process structure.
 
 Object files are in ELF format but only define a partial program, that is they contain a number of symbols and associated data/code but not enough code to constitute the entire program. The linker must assemble the various object files into a complete executable. Object files thus contain code with jumps in it to other functions defined in external object files, and the addresses used in those jumps must be updated to point to the right address in the final executable. There is also the issue of ASLR, address space layout randomization, where the memory layout of the loaded executable is different at each execution. The jumps within the code must handle this, presumably by using an indirect jump to a writeable location in memory that is computed at runtime. I know this is how things work when calling dynamically linked library functions, such as printf, but I'm less clear on how ASLR is handled for addresses within the executable.
