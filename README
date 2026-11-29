@@ -69,21 +69,6 @@ references introduced by newly pulled members. Repeat an earlier archive if
 a later input needs it. Thin archives, LTO objects, and archive groups are
 not supported. Shared libraries remain runtime dependencies; archives do not.
 
-Building GNU Binutils with this linker (Goal 4)
-
-On Linux x86-64 with GCC, glibc development files, GNU make, flex (including
-libfl.a), and bison, run the following against the extracted source tree:
-
-  JOBS=12 ./test/build-binutils.sh test/binutils-with-gold /tmp/binutils-build
-
-Use the actual extracted directory name if the tarball includes a version
-suffix. The build directory must not already exist. The script uses the normal
-host tools for configure probes, compilation, and building dependency archives.
-It overrides Automake's final LINK recipe for addr2line, ar, cxxfilt, elfedit,
-nm-new, objcopy, objdump, ranlib, readelf, size, strings, and strip-new, with
-no fallback to GNU ld. It runs smoke tests using the resulting programs in
-/tmp/binutils-build/binutils. This does not build gas, ld, gold, or GDB and is
-not a general drop-in replacement for the GNU ld command line.
 
 My understanding of ELF so far is that it is a binary format that is understood by the linux kernel as something that defines an executable piece of code. When the kernel is requested to start executing a new file via the exec() system call the kernel will load the file into memory and maps parts of the executable into memory (by updating the virtual memory maps). ELF also defines the starting address to set the IP register to so that the cpu can start executing code, and the kernel will set this value in the process structure.
 
