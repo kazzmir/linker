@@ -331,10 +331,16 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
 }
 
 func CreateExecutableWithOptions(inputs []*goelf.File, options ExecutableOptions) (*ElfFile, error) {
+    if len(inputs) == 0 {
+        return nil, fmt.Errorf("need at least one elf file to link")
+    }
+    dynamic := false
     for _, input := range inputs {
-        if input.Type == goelf.ET_DYN {
-            return createDynamicExecutable(inputs, options)
-        }
+        dynamic = dynamic || input.Type == goelf.ET_DYN
+    }
+    first := inputs[0]
+    if dynamic || first.Class == goelf.ELFCLASS64 && first.Machine == goelf.EM_X86_64 && first.Data == goelf.ELFDATA2LSB {
+        return createX86Executable(inputs, options, dynamic)
     }
     return createStaticExecutable(inputs)
 }
