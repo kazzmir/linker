@@ -624,6 +624,10 @@ func Write(file *ElfFile, writer io.WriteSeeker) error {
 }
 
 func WriteExecutable(filename string, file *ElfFile) error {
+    stamped, err := withLinkerNote(file, linkerRevision())
+    if err != nil {
+        return fmt.Errorf("add linker note: %w", err)
+    }
     output, err := os.Create(filename)
     if err != nil {
         return err
@@ -634,7 +638,7 @@ func WriteExecutable(filename string, file *ElfFile) error {
         fmt.Printf("Warning: could not change permissions of '%v': %v\n", filename, err)
     }
 
-    err = Write(file, output)
+    err = Write(stamped, output)
     output.Close()
     if err != nil {
         return err
