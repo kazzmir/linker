@@ -15,6 +15,28 @@ Goal 5: create an ELF for linux/x86_64 for a large complex project, maybe chrome
 Goal 6: create an ELF for linux/x86 or some other architecture besides just linux/x86_64
 Goal 7: create a MACHO for some darwin architecture, either arm64 or x86_64
 
+Linking an executable against glibc (Linux x86-64)
+
+Given a C object such as test/x.o, pass the system startup object and the
+actual ELF shared library (libc.so.6, not the libc.so linker script):
+
+  go build -o linker ./cmd/linker
+  gcc -c test/x.c -o test/x.o   # if starting from source
+  ./linker -output test/x "$(gcc -print-file-name=crt1.o)" \
+      test/x.o "$(gcc -print-file-name=libc.so.6)"
+  ./test/x
+
+The startup object supplies _start and calls libc to initialize the process
+and invoke main. The executable uses /lib64/ld-linux-x86-64.so.2 by default;
+use -dynamic-linker to select another interpreter. Shared objects are recorded
+by SONAME when present, or by the path passed on the command line otherwise.
+The runtime loader must be able to find them. For shared libraries without a
+SONAME, an absolute input path works regardless of the working directory.
+
+This produces a non-PIE executable with eagerly resolved GOT entries. It
+supports ordinary function calls and GOT-based imports, not TLS, explicit
+symbol versions, or the full set of GCC driver startup files and linker scripts.
+
 My understanding of ELF so far is that it is a binary format that is understood by the linux kernel as something that defines an executable piece of code. When the kernel is requested to start executing a new file via the exec() system call the kernel will load the file into memory and maps parts of the executable into memory (by updating the virtual memory maps). ELF also defines the starting address to set the IP register to so that the cpu can start executing code, and the kernel will set this value in the process structure.
 
 Object files are in ELF format but only define a partial program, that is they contain a number of symbols and associated data/code but not enough code to constitute the entire program. The linker must assemble the various object files into a complete executable. Object files thus contain code with jumps in it to other functions defined in external object files, and the addresses used in those jumps must be updated to point to the right address in the final executable. There is also the issue of ASLR, address space layout randomization, where the memory layout of the loaded executable is different at each execution. The jumps within the code must handle this, presumably by using an indirect jump to a writeable location in memory that is computed at runtime. I know this is how things work when calling dynamically linked library functions, such as printf, but I'm less clear on how ASLR is handled for addresses within the executable.

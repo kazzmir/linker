@@ -319,7 +319,27 @@ func loadSymbolTable(input *goelf.File) (SymbolTable, error) {
 
 const X86_64_NOP = 0x90
 
+// ExecutableOptions controls dynamic executable linking. LibraryPaths supplies
+// the original path for shared objects that do not declare a DT_SONAME.
+type ExecutableOptions struct {
+    Interpreter string
+    LibraryPaths map[*goelf.File]string
+}
+
 func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
+    return CreateExecutableWithOptions(inputs, ExecutableOptions{})
+}
+
+func CreateExecutableWithOptions(inputs []*goelf.File, options ExecutableOptions) (*ElfFile, error) {
+    for _, input := range inputs {
+        if input.Type == goelf.ET_DYN {
+            return createDynamicExecutable(inputs, options)
+        }
+    }
+    return createStaticExecutable(inputs)
+}
+
+func createStaticExecutable(inputs []*goelf.File) (*ElfFile, error) {
     if len(inputs) == 0 {
         return nil, fmt.Errorf("need at least one elf file to link")
     }
@@ -585,8 +605,11 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
         Size: 0,
     }, "_end")
 
-    /* FIXME: only statically linked programs have a _start symbol, otherwise it will probably be in crt0.o */
-    output.Entry = outputSymbolTable.FindSymbol("_start").Symbol.Value
+    start := outputSymbolTable.FindSymbol("_start")
+    if start == nil {
+        return nil, fmt.Errorf("missing entry point _start")
+    }
+    output.Entry = start.Symbol.Value
 
     symbolSection, symbolNameSection, err := outputSymbolTable.MakeSymbolSections(endian, false)
     if err != nil {

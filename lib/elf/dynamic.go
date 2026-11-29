@@ -1,0 +1,506 @@
+package elf
+
+import (
+	goelf "debug/elf"
+	"encoding/binary"
+	"fmt"
+	"math"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	imageBase    = 0x400000
+	pageSize     = 0x1000
+	pltEntrySize = 8
+)
+
+var little = binary.LittleEndian
+
+type dynamicObject struct {
+	file     *goelf.File
+	sections []*ElfSection  // indexed by the input section index
+	symbols  []goelf.Symbol // includes the null symbol at index zero
+	symtab   int
+}
+
+type linkSymbol struct {
+	section  *ElfSection
+	value    uint64
+	imported *goelf.Symbol
+}
+
+func (s *linkSymbol) address() uint64 {
+	if s.section == nil {
+		return s.value
+	}
+	return s.section.Addr + s.value
+}
+
+type executableRelocation struct {
+	section  *ElfSection
+	symbol   *linkSymbol
+	rela     goelf.Rela64
+	got, plt int // -1 means no slot
+}
+
+func newOutputSection(name string, typ goelf.SectionType, flags goelf.SectionFlag, alignment, entsize uint64, data []byte) *ElfSection {
+	size := uint64(len(data))
+	return &ElfSection{Name: name, Type: typ, Flags: flags, Addralign: alignment, Entsize: entsize, Size: size, FileSize: size, Data: wrapData(data)}
+}
+
+func createDynamicExecutable(inputs []*goelf.File, options ExecutableOptions) (*ElfFile, error) {
+	const alloc = goelf.SHF_ALLOC
+	const writable = alloc | goelf.SHF_WRITE
+	const executable = alloc | goelf.SHF_EXECINSTR
+
+	interpreter := options.Interpreter
+	if interpreter == "" {
+		interpreter = "/lib64/ld-linux-x86-64.so.2"
+	}
+	if !filepath.IsAbs(interpreter) || strings.ContainsRune(interpreter, 0) {
+		return nil, fmt.Errorf("interpreter must be an absolute path without NUL bytes")
+	}
+	interp := newOutputSection(".interp", goelf.SHT_PROGBITS, alloc, 1, 0, []byte(interpreter+"\x00"))
+	ro, rx, rw, bss := []*ElfSection{interp}, []*ElfSection{}, []*ElfSection{}, []*ElfSection{}
+	var objects []dynamicObject
+	var needed []string
+	seen := make(map[string]bool)
+	exports := make(map[string]*linkSymbol)
+	for _, input := range inputs {
+		if input.Class != goelf.ELFCLASS64 || input.Machine != goelf.EM_X86_64 || input.Data != goelf.ELFDATA2LSB {
+			return nil, fmt.Errorf("dynamic linking supports only little-endian x86-64 ELF inputs")
+		}
+		switch input.Type {
+		case goelf.ET_DYN:
+			flags, err := input.DynValue(goelf.DT_FLAGS_1)
+			if err != nil {
+				return nil, err
+			}
+			for _, flag := range flags {
+				if goelf.DynFlag1(flag)&goelf.DF_1_PIE != 0 {
+					return nil, fmt.Errorf("cannot link a PIE executable as a shared library")
+				}
+			}
+			sonames, err := input.DynString(goelf.DT_SONAME)
+			if err != nil {
+				return nil, err
+			}
+			var name string
+			if len(sonames) != 0 {
+				name = sonames[0]
+			}
+			if name == "" {
+				name = options.LibraryPaths[input]
+			}
+			if name == "" {
+				return nil, fmt.Errorf("shared library has no DT_SONAME; provide its path in LibraryPaths")
+			}
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			needed = append(needed, name)
+			symbols, err := input.DynamicSymbols()
+			if err != nil {
+				return nil, fmt.Errorf("read dynamic symbols from %s: %w", name, err)
+			}
+			for i := range symbols {
+				s := &symbols[i]
+				bind, vis := goelf.ST_BIND(s.Info), goelf.ST_VISIBILITY(s.Other)
+				if s.HasVersion && (s.VersionIndex.IsHidden() || s.VersionIndex.Index() == 0) {
+					continue
+				}
+				if s.Section != goelf.SHN_UNDEF && (bind == goelf.STB_GLOBAL || bind == goelf.STB_WEAK) &&
+					(vis == goelf.STV_DEFAULT || vis == goelf.STV_PROTECTED) {
+					if exports[s.Name] == nil {
+						exports[s.Name] = &linkSymbol{imported: s}
+					}
+				}
+			}
+		case goelf.ET_REL:
+			obj := dynamicObject{file: input, sections: make([]*ElfSection, len(input.Sections)), symtab: -1}
+			for i, sec := range input.Sections {
+				if sec.Type == goelf.SHT_SYMTAB && obj.symtab == -1 {
+					obj.symtab = i
+				}
+				if sec.Flags&alloc == 0 {
+					continue
+				}
+				if sec.Flags&goelf.SHF_TLS != 0 || sec.Flags&goelf.SHF_WRITE != 0 && sec.Flags&goelf.SHF_EXECINSTR != 0 {
+					return nil, fmt.Errorf("unsupported section flags for %s: %v", sec.Name, sec.Flags)
+				}
+				a := max(uint64(1), sec.Addralign)
+				if a > pageSize || a&(a-1) != 0 {
+					return nil, fmt.Errorf("unsupported section alignment for %s: %d", sec.Name, a)
+				}
+				flags := sec.Flags & (alloc | goelf.SHF_WRITE | goelf.SHF_EXECINSTR)
+				var data []byte
+				switch sec.Type {
+				case goelf.SHT_PROGBITS, goelf.SHT_NOTE:
+					var err error
+					data, err = sec.Data()
+					if err != nil {
+						return nil, err
+					}
+				case goelf.SHT_NOBITS:
+					if flags != writable {
+						return nil, fmt.Errorf("unsupported non-writable NOBITS section %s", sec.Name)
+					}
+				default:
+					return nil, fmt.Errorf("unsupported allocated section %s (%v)", sec.Name, sec.Type)
+				}
+				out := newOutputSection(sec.Name, sec.Type, flags, a, sec.Entsize, data)
+				out.Size = sec.Size
+				obj.sections[i] = out
+				switch {
+				case sec.Type == goelf.SHT_NOBITS:
+					bss = append(bss, out)
+				case flags == executable:
+					rx = append(rx, out)
+				case flags == writable:
+					rw = append(rw, out)
+				default:
+					ro = append(ro, out)
+				}
+			}
+			if obj.symtab != -1 {
+				symbols, err := input.Symbols()
+				if err != nil {
+					return nil, err
+				}
+				obj.symbols = append([]goelf.Symbol{{}}, symbols...)
+			}
+			objects = append(objects, obj)
+		default:
+			return nil, fmt.Errorf("unsupported input ELF type %v", input.Type)
+		}
+	}
+
+	// Keep local symbols indexed by their original object and symbol table.
+	// Only global/weak definitions participate in cross-object resolution.
+	definitions := make(map[string]*linkSymbol)
+	weak := make(map[string]bool)
+	symbolsByObject := make([][]*linkSymbol, len(objects))
+	for i, obj := range objects {
+		syms := make([]*linkSymbol, len(obj.symbols))
+		symbolsByObject[i] = syms
+		for j, s := range obj.symbols {
+			definition := &linkSymbol{value: s.Value}
+			switch {
+			case s.Section == goelf.SHN_ABS:
+			case s.Section > goelf.SHN_UNDEF && int(s.Section) < len(obj.sections) && obj.sections[s.Section] != nil:
+				definition.section = obj.sections[s.Section]
+			default:
+				continue
+			}
+			syms[j] = definition
+			bind := goelf.ST_BIND(s.Info)
+			if bind != goelf.STB_GLOBAL && bind != goelf.STB_WEAK {
+				continue
+			}
+			if definitions[s.Name] != nil {
+				if bind == goelf.STB_WEAK {
+					continue
+				}
+				if !weak[s.Name] {
+					return nil, fmt.Errorf("multiple definitions of %s", s.Name)
+				}
+			}
+			definitions[s.Name] = definition
+			weak[s.Name] = bind == goelf.STB_WEAK
+		}
+	}
+	entry := definitions["_start"]
+	if entry == nil || entry.section == nil || entry.section.Flags != executable || entry.value >= entry.section.Size {
+		return nil, fmt.Errorf("missing executable entry point _start (pass a startup object such as crt1.o)")
+	}
+
+	// Plan relocations before layout so we know how large the GOT, PLT, and
+	// runtime relocation table will be. Only imported GOT slots need fixups
+	// from the loader; the fixed executable base makes local slots constant.
+	var relocations []executableRelocation
+	var gotSymbols []*linkSymbol
+	var pltGOT []int
+	gotSlots, pltSlots := make(map[*linkSymbol]int), make(map[*linkSymbol]int)
+	zero := &linkSymbol{}
+	for i, obj := range objects {
+		for _, sec := range obj.file.Sections {
+			if sec.Type != goelf.SHT_RELA && sec.Type != goelf.SHT_REL {
+				continue
+			}
+			if int(sec.Info) >= len(obj.sections) {
+				return nil, fmt.Errorf("invalid relocation target in %s", sec.Name)
+			}
+			target := obj.sections[sec.Info]
+			if target == nil {
+				continue
+			} // debug and other non-allocated sections
+			if sec.Type != goelf.SHT_RELA || int(sec.Link) != obj.symtab || target.Type == goelf.SHT_NOBITS {
+				return nil, fmt.Errorf("unsupported relocation section %s", sec.Name)
+			}
+			data, err := sec.Data()
+			if err != nil {
+				return nil, err
+			}
+			if len(data)%24 != 0 {
+				return nil, fmt.Errorf("invalid RELA size in %s", sec.Name)
+			}
+			for len(data) != 0 {
+				r := goelf.Rela64{Off: little.Uint64(data), Info: little.Uint64(data[8:]), Addend: int64(little.Uint64(data[16:]))}
+				data = data[24:]
+				typ := goelf.R_X86_64(goelf.R_TYPE64(r.Info))
+				if typ == goelf.R_X86_64_NONE {
+					continue
+				}
+				index := goelf.R_SYM64(r.Info)
+				if int(index) >= len(obj.symbols) {
+					return nil, fmt.Errorf("invalid symbol index in %s", sec.Name)
+				}
+				s := obj.symbols[index]
+				resolved := symbolsByObject[i][index]
+				if bind := goelf.ST_BIND(s.Info); bind == goelf.STB_GLOBAL || bind == goelf.STB_WEAK {
+					resolved = definitions[s.Name]
+					if resolved == nil && s.Section == goelf.SHN_UNDEF && goelf.ST_VISIBILITY(s.Other) == goelf.STV_DEFAULT {
+						resolved = exports[s.Name]
+					}
+					if resolved == nil && s.Section == goelf.SHN_UNDEF && bind == goelf.STB_WEAK {
+						resolved = zero
+					}
+				}
+				if index == 0 {
+					resolved = zero
+				}
+				if resolved == nil {
+					return nil, fmt.Errorf("undefined or unsupported symbol %q in %s", s.Name, sec.Name)
+				}
+				usesGOT, usesPLT := false, false
+				switch typ {
+				case goelf.R_X86_64_GOTPCREL, goelf.R_X86_64_GOTPCRELX, goelf.R_X86_64_REX_GOTPCRELX:
+					usesGOT = true // keep the original indirect instruction, even for local symbols
+				case goelf.R_X86_64_PLT32:
+					usesPLT = resolved.imported != nil
+					if usesPLT {
+						kind := goelf.ST_TYPE(resolved.imported.Info)
+						if kind != goelf.STT_FUNC && kind != goelf.STT_GNU_IFUNC && kind != goelf.STT_NOTYPE {
+							return nil, fmt.Errorf("cannot call non-function import %s", s.Name)
+						}
+					}
+				case goelf.R_X86_64_PC32, goelf.R_X86_64_64, goelf.R_X86_64_32, goelf.R_X86_64_32S:
+				default:
+					return nil, fmt.Errorf("unsupported relocation %v for %s", typ, s.Name)
+				}
+				if resolved.imported != nil && (!(usesGOT || usesPLT) || goelf.ST_TYPE(resolved.imported.Info) == goelf.STT_TLS) {
+					return nil, fmt.Errorf("unsupported relocation %v for import %s", typ, s.Name)
+				}
+				plan := executableRelocation{section: target, symbol: resolved, rela: r, got: -1, plt: -1}
+				if usesGOT || usesPLT {
+					slot, ok := gotSlots[resolved]
+					if !ok {
+						slot = len(gotSymbols)
+						gotSlots[resolved] = slot
+						gotSymbols = append(gotSymbols, resolved)
+					}
+					if usesGOT {
+						plan.got = slot
+					}
+					if usesPLT {
+						plt, ok := pltSlots[resolved]
+						if !ok {
+							plt = len(pltGOT)
+							pltSlots[resolved] = plt
+							pltGOT = append(pltGOT, slot)
+						}
+						plan.plt = plt
+					}
+				}
+				relocations = append(relocations, plan)
+			}
+		}
+	}
+
+	dynstr := []byte{0}
+	addString := func(s string) uint64 {
+		off := uint64(len(dynstr))
+		dynstr = append(append(dynstr, s...), 0)
+		return off
+	}
+	var neededOffsets []uint64
+	for _, name := range needed {
+		neededOffsets = append(neededOffsets, addString(name))
+	}
+	dynsym := make([]byte, 24) // STN_UNDEF
+	var importSlots []int
+	for slot, s := range gotSymbols {
+		if s.imported == nil {
+			continue
+		}
+		entry := make([]byte, 24)
+		little.PutUint32(entry, uint32(addString(s.imported.Name)))
+		kind := goelf.ST_TYPE(s.imported.Info)
+		if kind == goelf.STT_GNU_IFUNC {
+			kind = goelf.STT_FUNC
+		}
+		entry[4] = goelf.ST_INFO(goelf.STB_GLOBAL, kind)
+		dynsym = append(dynsym, entry...)
+		importSlots = append(importSlots, slot)
+	}
+	// All dynamic symbols are undefined imports. The SysV hash table has one
+	// empty bucket and a zero chain entry for each symbol, including STN_UNDEF.
+	hash := make([]byte, 12+4*(len(dynsym)/24))
+	little.PutUint32(hash, 1)
+	little.PutUint32(hash[4:], uint32(len(dynsym)/24))
+	hashSec := newOutputSection(".hash", goelf.SHT_HASH, alloc, 4, 4, hash)
+	symSec := newOutputSection(".dynsym", goelf.SHT_DYNSYM, alloc, 8, 24, dynsym)
+	symSec.Info = 1
+	strSec := newOutputSection(".dynstr", goelf.SHT_STRTAB, alloc, 1, 0, dynstr)
+	relaData := make([]byte, 24*len(importSlots))
+	relaSec := newOutputSection(".rela.dyn", goelf.SHT_RELA, alloc, 8, 24, relaData)
+	ro = append(ro, hashSec, symSec, strSec)
+	if len(relaData) != 0 {
+		ro = append(ro, relaSec)
+	}
+	gotData := make([]byte, 8*len(gotSymbols))
+	gotSec := newOutputSection(".got", goelf.SHT_PROGBITS, writable, 8, 8, gotData)
+	if len(gotData) != 0 {
+		rw = append(rw, gotSec)
+	}
+	pltData := make([]byte, pltEntrySize*len(pltGOT))
+	pltSec := newOutputSection(".plt", goelf.SHT_PROGBITS, executable, 8, pltEntrySize, pltData)
+	if len(pltData) != 0 {
+		rx = append(rx, pltSec)
+	}
+
+	tags := []goelf.DynTag{goelf.DT_HASH, goelf.DT_SYMTAB, goelf.DT_SYMENT, goelf.DT_STRTAB, goelf.DT_STRSZ}
+	if len(relaData) != 0 {
+		tags = append(tags, goelf.DT_RELA, goelf.DT_RELASZ, goelf.DT_RELAENT)
+	}
+	dynamicData := make([]byte, 16*(len(neededOffsets)+len(tags)+1))
+	dynamic := newOutputSection(".dynamic", goelf.SHT_DYNAMIC, writable, 8, 16, dynamicData)
+	rw = append(rw, dynamic)
+
+	// The first LOAD includes the ELF/program headers; subsequent LOADs start
+	// on new pages so that executable and writable mappings never overlap.
+	const headerSize, phSize, phCount = 64, 56, 7
+	out := &ElfFile{ElfFileHeader: ElfFileHeader{Class: goelf.ELFCLASS64, Data: goelf.ELFDATA2LSB, Version: goelf.EV_CURRENT, ByteOrder: little, Type: goelf.ET_EXEC, Machine: goelf.EM_X86_64}}
+	out.Sections = []*ElfSection{{}}
+	indices := make(map[*ElfSection]uint32)
+	off := uint64(headerSize + phSize*phCount)
+	place := func(sections []*ElfSection) {
+		for _, sec := range sections {
+			off = align(off, sec.Addralign)
+			sec.Offset, sec.Addr = off, imageBase+off
+			off += sec.Size
+			indices[sec] = uint32(len(out.Sections))
+			out.Sections = append(out.Sections, sec)
+		}
+	}
+	prog := func(typ goelf.ProgType, flags goelf.ProgFlag, off, filesz, memsz, alignment uint64) *ElfProg {
+		return &ElfProg{Type: typ, Flags: flags, Off: off, Vaddr: imageBase + off, Paddr: imageBase + off, Filesz: filesz, Memsz: memsz, Align: alignment}
+	}
+	out.Progs = append(out.Progs, prog(goelf.PT_PHDR, goelf.PF_R, headerSize, phSize*phCount, phSize*phCount, 8))
+	place(ro)
+	out.Progs = append(out.Progs, prog(goelf.PT_INTERP, goelf.PF_R, interp.Offset, interp.Size, interp.Size, 1), prog(goelf.PT_LOAD, goelf.PF_R, 0, off, off, pageSize))
+	off = align(off, pageSize)
+	rxStart := off
+	place(rx)
+	out.Progs = append(out.Progs, prog(goelf.PT_LOAD, goelf.PF_R|goelf.PF_X, rxStart, off-rxStart, off-rxStart, pageSize))
+	off = align(off, pageSize)
+	rwStart := off
+	place(rw)
+	fileEnd := off
+	place(bss)
+	out.Progs = append(out.Progs, prog(goelf.PT_LOAD, goelf.PF_R|goelf.PF_W, rwStart, fileEnd-rwStart, off-rwStart, pageSize), prog(goelf.PT_DYNAMIC, goelf.PF_R|goelf.PF_W, dynamic.Offset, dynamic.Size, dynamic.Size, 8), &ElfProg{Type: goelf.PT_GNU_STACK, Flags: goelf.PF_R | goelf.PF_W, Align: 16})
+	out.Entry = entry.address()
+
+	hashSec.Link, relaSec.Link = indices[symSec], indices[symSec]
+	symSec.Link, dynamic.Link = indices[strSec], indices[strSec]
+	for slot, s := range gotSymbols {
+		if s.imported == nil {
+			little.PutUint64(gotData[slot*8:], s.address())
+		}
+	}
+	for i, slot := range importSlots {
+		little.PutUint64(relaData[i*24:], gotSec.Addr+8*uint64(slot))
+		little.PutUint64(relaData[i*24+8:], uint64(i+1)<<32|uint64(goelf.R_X86_64_GLOB_DAT))
+	}
+	for i, slot := range pltGOT {
+		stub := pltData[i*pltEntrySize:]
+		// jmp *disp32(%rip); 2-byte nop. GLOB_DAT resolved the slot at startup.
+		copy(stub, []byte{0xff, 0x25, 0, 0, 0, 0, 0x66, 0x90})
+		disp := int64(gotSec.Addr+8*uint64(slot)) - int64(pltSec.Addr+uint64(i*pltEntrySize+6))
+		if disp < math.MinInt32 || disp > math.MaxInt32 {
+			return nil, fmt.Errorf("PLT displacement out of range")
+		}
+		little.PutUint32(stub[2:], uint32(disp))
+	}
+	for _, r := range relocations {
+		addr := r.symbol.address()
+		if r.got != -1 {
+			addr = gotSec.Addr + 8*uint64(r.got)
+		}
+		if r.plt != -1 {
+			addr = pltSec.Addr + uint64(pltEntrySize*r.plt)
+		}
+		if err := r.apply(addr); err != nil {
+			return nil, err
+		}
+	}
+
+	writeTag := func(tag goelf.DynTag, val uint64) {
+		little.PutUint64(dynamicData, uint64(tag))
+		little.PutUint64(dynamicData[8:], val)
+		dynamicData = dynamicData[16:]
+	}
+	for _, off := range neededOffsets {
+		writeTag(goelf.DT_NEEDED, off)
+	}
+	values := []uint64{hashSec.Addr, symSec.Addr, symSec.Entsize, strSec.Addr, strSec.Size, relaSec.Addr, relaSec.Size, relaSec.Entsize}
+	for i, tag := range tags {
+		writeTag(tag, values[i])
+	}
+	writeTag(goelf.DT_NULL, 0)
+
+	shstr := []byte{0}
+	for _, sec := range out.Sections[1:] {
+		shstr = append(append(shstr, sec.Name...), 0)
+	}
+	shstr = append(shstr, ".shstrtab\x00"...)
+	names := newOutputSection(".shstrtab", goelf.SHT_STRTAB, 0, 1, 0, shstr)
+	names.Offset = fileEnd
+	out.Sections = append(out.Sections, names)
+	return out, nil
+}
+
+func (r executableRelocation) apply(addr uint64) error {
+	data, err := r.section.Data()
+	if err != nil {
+		return err
+	}
+	typ := goelf.R_X86_64(goelf.R_TYPE64(r.rela.Info))
+	width := uint64(4)
+	if typ == goelf.R_X86_64_64 {
+		width = 8
+	}
+	off := r.rela.Off
+	if off > uint64(len(data)) || width > uint64(len(data))-off {
+		return fmt.Errorf("relocation %v outside %s", typ, r.section.Name)
+	}
+	value := int64(addr) + r.rela.Addend
+	switch typ {
+	case goelf.R_X86_64_64:
+		little.PutUint64(data[off:], uint64(value))
+		return nil
+	case goelf.R_X86_64_PC32, goelf.R_X86_64_PLT32, goelf.R_X86_64_GOTPCREL, goelf.R_X86_64_GOTPCRELX, goelf.R_X86_64_REX_GOTPCRELX:
+		value -= int64(r.section.Addr + off)
+	}
+	minValue, maxValue := int64(math.MinInt32), int64(math.MaxInt32)
+	if typ == goelf.R_X86_64_32 {
+		minValue, maxValue = 0, math.MaxUint32
+	}
+	if value < minValue || value > maxValue {
+		return fmt.Errorf("relocation %v overflows in %s", typ, r.section.Name)
+	}
+	little.PutUint32(data[off:], uint32(value))
+	return nil
+}
