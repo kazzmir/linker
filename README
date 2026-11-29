@@ -15,6 +15,20 @@ Goal 5: create an ELF for linux/x86_64 for a large complex project, maybe chrome
 Goal 6: create an ELF for linux/x86 or some other architecture besides just linux/x86_64
 Goal 7: create a MACHO for some darwin architecture, either arm64 or x86_64
 
+Linking multiple object files (Linux x86-64)
+
+Pass the objects in one invocation. The linker resolves references between
+objects regardless of their order. For example, with NASM installed:
+
+  go build -o linker ./cmd/linker
+  nasm -f elf64 test/asm2/x.asm -o test/asm2/x.o
+  nasm -f elf64 test/asm2/y.asm -o test/asm2/y.o
+  ./linker -output test/asm2/x test/asm2/x.o test/asm2/y.o
+  ./test/asm2/x; echo $?   # prints 4
+
+A standalone executable needs an object that defines _start. To link C
+objects that provide main instead, pass -libc to add glibc's startup object.
+
 Linking an executable against glibc (Linux x86-64)
 
 Use -libc to find the system startup object (crt1.o) and glibc (libc.so.6)
