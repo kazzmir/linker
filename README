@@ -17,14 +17,16 @@ Goal 7: create a MACHO for some darwin architecture, either arm64 or x86_64
 
 Linking an executable against glibc (Linux x86-64)
 
-Given a C object such as test/x.o, pass the system startup object and the
-actual ELF shared library (libc.so.6, not the libc.so linker script):
+Use -libc to find the system startup object (crt1.o) and glibc (libc.so.6)
+through GCC:
 
   go build -o linker ./cmd/linker
   gcc -c test/x.c -o test/x.o   # if starting from source
-  ./linker -output test/x "$(gcc -print-file-name=crt1.o)" \
-      test/x.o "$(gcc -print-file-name=libc.so.6)"
+  ./linker -output test/x -libc test/x.o
   ./test/x
+
+Without -libc, you can pass both paths explicitly. Use the ELF library
+libc.so.6, not the libc.so linker script.
 
 The startup object supplies _start and calls libc to initialize the process
 and invoke main. The executable uses /lib64/ld-linux-x86-64.so.2 by default;
