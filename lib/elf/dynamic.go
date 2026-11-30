@@ -632,6 +632,14 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	symSec := newOutputSection(".dynsym", goelf.SHT_DYNSYM, alloc, uint64(pointerSize), uint64(symSize), dynsym)
 	symSec.Info = 1
 	versionNeeds := versions.encodeNeeds(libraryOffsets, addString)
+	var pathOffset uint64
+	if len(options.RPaths) != 0 {
+		path := strings.Join(options.RPaths, ":")
+		if strings.ContainsRune(path, 0) {
+			return nil, fmt.Errorf("runtime library path contains a NUL byte")
+		}
+		pathOffset = addString(path)
+	}
 	versymSec := newOutputSection(".gnu.version", goelf.SHT_GNU_VERSYM, alloc, 2, 2, versions.symbols)
 	verneedSec := newOutputSection(".gnu.version_r", goelf.SHT_GNU_VERNEED, alloc, 4, 0, versionNeeds)
 	verneedSec.Info = uint32(len(versions.libraries))
@@ -682,6 +690,13 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	appendArray(finiArrays, goelf.DT_FINI_ARRAY, goelf.DT_FINI_ARRAYSZ)
 	if options.PIE {
 		tags = append(tags, goelf.DT_FLAGS_1)
+	}
+	if len(options.RPaths) != 0 {
+		tag := goelf.DT_RUNPATH
+		if options.DisableNewDTags {
+			tag = goelf.DT_RPATH
+		}
+		tags = append(tags, tag)
 	}
 	dynSize := 2 * pointerSize
 	dynamicData := make([]byte, dynSize*(len(neededOffsets)+len(tags)+1))
@@ -881,6 +896,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	if options.PIE {
 		values = append(values, uint64(goelf.DF_1_PIE))
+	}
+	if len(options.RPaths) != 0 {
+		values = append(values, pathOffset)
 	}
 	for index, tag := range tags {
 		writeTag(tag, values[index])
