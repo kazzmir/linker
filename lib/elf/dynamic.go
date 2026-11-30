@@ -112,7 +112,15 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	const writable = alloc | goelf.SHF_WRITE
 	const executable = alloc | goelf.SHF_EXECINSTR
 
-	var ro, rx, rw, bss, tdata, tbss []*ElfSection
+	var ro, rx, rw, relro, bss, tdata, tbss []*ElfSection
+	protectRelocations := dynamicLink && !options.NoRELRO
+	addRelocatableReadOnly := func(sections ...*ElfSection) {
+		if protectRelocations {
+			relro = append(relro, sections...)
+		} else {
+			rw = append(rw, sections...)
+		}
+	}
 	var tlsAlign uint64
 	var initArrays, finiArrays []*ElfSection
 	var interp *ElfSection
@@ -266,7 +274,11 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 				case flags == executable:
 					rx = append(rx, out)
 				case flags == writable:
-					rw = append(rw, out)
+					if sec.Type == goelf.SHT_PROGBITS && (sec.Name == ".data.rel.ro" || strings.HasPrefix(sec.Name, ".data.rel.ro.")) {
+						addRelocatableReadOnly(out)
+					} else {
+						rw = append(rw, out)
+					}
 				default:
 					ro = append(ro, out)
 				}
@@ -669,7 +681,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	gotData := make([]byte, pointerSize*gotCount)
 	gotSec := newOutputSection(".got", goelf.SHT_PROGBITS, writable, uint64(pointerSize), uint64(pointerSize), gotData)
 	if len(gotData) != 0 {
-		rw = append(rw, gotSec)
+		addRelocatableReadOnly(gotSec)
 	}
 	pltData := make([]byte, pltEntrySize*len(pltGOT))
 	pltSec := newOutputSection(".plt", goelf.SHT_PROGBITS, executable, uint64(pltEntrySize), uint64(pltEntrySize), pltData)
@@ -686,7 +698,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			sort.SliceStable(sections, func(left, right int) bool {
 				return arrayPriority(sections[left]) < arrayPriority(sections[right])
 			})
-			rw = append(rw, sections...)
+			addRelocatableReadOnly(sections...)
 			tags = append(tags, addrTag, sizeTag)
 		}
 	}
@@ -709,7 +721,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	dynamicData := make([]byte, dynSize*(len(neededOffsets)+len(tags)+1))
 	dynamic := newOutputSection(".dynamic", goelf.SHT_DYNAMIC, writable, uint64(pointerSize), uint64(dynSize), dynamicData)
 	if dynamicLink {
-		rw = append(rw, dynamic)
+		addRelocatableReadOnly(dynamic)
 	}
 
 	// The first LOAD includes the ELF/program headers; subsequent LOADs start
@@ -727,7 +739,10 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			phCount++
 		}
 	}
-	hasWritable := len(rw) != 0 || len(bss) != 0
+	hasWritable := len(rw) != 0 || len(relro) != 0 || len(bss) != 0
+	if len(relro) != 0 {
+		phCount++
+	}
 	if hasWritable {
 		phCount++
 	}
@@ -776,10 +791,17 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	out.Progs = append(out.Progs, prog(goelf.PT_LOAD, goelf.PF_R|goelf.PF_X, rxStart, off-rxStart, off-rxStart, pageSize))
 	fileEnd := off
 	var tlsEndAddr uint64
-	var tlsProg *ElfProg
+	var tlsProg, relroProg *ElfProg
 	if hasWritable {
 		off = align(off, pageSize)
 		rwStart := off
+		if len(relro) != 0 {
+			place(relro)
+			// The loader protects whole pages. Include the padding so it
+			// can protect the final page without touching mutable data.
+			off = align(off, pageSize)
+			relroProg = prog(goelf.PT_GNU_RELRO, goelf.PF_R, rwStart, off-rwStart, off-rwStart, 1)
+		}
 		place(rw)
 		if tlsAlign != 0 {
 			off = align(off, tlsAlign)
@@ -802,6 +824,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	if tlsProg != nil {
 		out.Progs = append(out.Progs, tlsProg)
+	}
+	if relroProg != nil {
+		out.Progs = append(out.Progs, relroProg)
 	}
 	if frameHeader != nil {
 		out.Progs = append(out.Progs, prog(goelf.PT_GNU_EH_FRAME, goelf.PF_R, frameHeader.Offset, frameHeader.Size, frameHeader.Size, frameHeader.Addralign))

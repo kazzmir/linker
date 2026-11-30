@@ -327,7 +327,8 @@ const X86_64_NOP = 0x90
 // AsNeeded keeps a shared input only if it satisfies a preceding unresolved
 // strong reference from a regular object.
 // RPaths are joined with colons and emitted as DT_RUNPATH, or as DT_RPATH
-// when DisableNewDTags is set.
+// when DisableNewDTags is set. NoRELRO disables read-only-after-relocation
+// protection for dynamically loaded executables.
 type ExecutableOptions struct {
     Interpreter     string
     LibraryPaths    map[*goelf.File]string
@@ -337,6 +338,7 @@ type ExecutableOptions struct {
     AsNeeded        bool
     RPaths          []string
     DisableNewDTags bool
+    NoRELRO         bool
 }
 
 func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {

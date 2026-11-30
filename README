@@ -53,6 +53,11 @@ for example -rpath '$ORIGIN/lib'. This emits DT_RUNPATH by default; pass
 --disable-new-dtags for legacy DT_RPATH. An explicit -rpath requests a
 runtime interpreter even if no shared libraries are specified.
 
+Dynamically loaded executables use -z relro by default. The loader makes
+.data.rel.ro, the GOT, .dynamic, and init/fini arrays read-only after relocation.
+Ordinary writable data and the TLS template are outside the protected pages.
+Use -z norelro to disable this protection.
+
 This produces a non-PIE executable with eagerly resolved GOT entries. It
 supports ordinary function calls, GOT-based imports, shared-library addresses
 in writable data, and executable-local TLS with -ftls-model=local-exec. It
