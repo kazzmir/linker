@@ -249,7 +249,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 				out := newOutputSection(sec.Name, sec.Type, flags, alignment, sec.Entsize, data)
 				out.Size = sec.Size
 				obj.sections[index] = out
-				if machine == goelf.EM_X86_64 && sec.Name == ".eh_frame" && sec.Type == goelf.SHT_PROGBITS && flags == alloc && !isTLS {
+				if sec.Name == ".eh_frame" && sec.Type == goelf.SHT_PROGBITS && flags == alloc && !isTLS {
 					if err := frames.add(out, data); err != nil {
 						return nil, err
 					}
@@ -1060,7 +1060,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 
 	if frameHeader != nil {
-		if err := frames.writeHeader(frameHeaderData, frameSection.Addr, frameHeader.Addr, options.PIE); err != nil {
+		if err := frames.writeHeader(frameHeaderData, frameSection.Addr, frameHeader.Addr, pointerSize, options.PIE); err != nil {
 			return nil, err
 		}
 	}

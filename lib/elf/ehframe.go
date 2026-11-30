@@ -117,11 +117,13 @@ func readEHLEB(data *[]byte) (uint64, error) {
 	return 0, fmt.Errorf("invalid .eh_frame LEB128")
 }
 
-func ehValue(data *[]byte, format byte) (uint64, error) {
+func ehValue(data *[]byte, format byte, pointerSize int) (uint64, error) {
 	var size int
 	switch format {
-	case ehAbsolute, 0x04, 0x0c:
-		size = 8 // x86-64 address size
+	case ehAbsolute, 0x08: // absptr, signed
+		size = pointerSize
+	case 0x04, 0x0c:
+		size = 8
 	case 0x02, 0x0a:
 		size = 2
 	case ehUdata4, ehSdata4:
@@ -143,12 +145,19 @@ func ehValue(data *[]byte, format byte) (uint64, error) {
 		return uint64(little.Uint32(src)), nil
 	case ehSdata4:
 		return uint64(int32(little.Uint32(src))), nil
-	default:
-		return little.Uint64(src), nil
+	case ehAbsolute, 0x08:
+		if pointerSize == 4 {
+			value := little.Uint32(src)
+			if format == 0x08 {
+				return uint64(int32(value)), nil
+			}
+			return uint64(value), nil
+		}
 	}
+	return little.Uint64(src), nil
 }
 
-func ciePointerEncoding(data []byte) (byte, error) {
+func ciePointerEncoding(data []byte, pointerSize int) (byte, error) {
 	if len(data) < 2 || (data[0] != 1 && data[0] != 3 && data[0] != 4) {
 		return 0, fmt.Errorf("invalid or unsupported .eh_frame CIE version")
 	}
@@ -164,7 +173,7 @@ func ciePointerEncoding(data []byte) (byte, error) {
 	augmentation := string(data[:end])
 	data = data[end+1:]
 	if version == 4 {
-		if len(data) < 2 || data[0] != 8 || data[1] != 0 {
+		if len(data) < 2 || int(data[0]) != pointerSize || data[1] != 0 {
 			return 0, fmt.Errorf("unsupported .eh_frame CIE address or segment size")
 		}
 		data = data[2:]
@@ -210,7 +219,7 @@ func ciePointerEncoding(data []byte) (byte, error) {
 				if value&0x70 == 0x50 {
 					return 0, fmt.Errorf("unsupported aligned .eh_frame personality encoding")
 				}
-				if _, err := ehValue(&data, value&0xf); err != nil {
+				if _, err := ehValue(&data, value&0xf, pointerSize); err != nil {
 					return 0, err
 				}
 			}
@@ -221,14 +230,14 @@ func ciePointerEncoding(data []byte) (byte, error) {
 	return encoding, nil
 }
 
-func (frames *ehFrame) writeHeader(header []byte, frameAddr, headerAddr uint64, pie bool) error {
+func (frames *ehFrame) writeHeader(header []byte, frameAddr, headerAddr uint64, pointerSize int, pie bool) error {
 	type entry struct{ pc, fde uint64 }
 	entries := make([]entry, 0, frames.count)
 	cies := make(map[int]byte)
 	_, err := walkFrames(frames.data, func(offset int, record []byte) error {
 		id := little.Uint32(record)
 		if id == 0 {
-			encoding, err := ciePointerEncoding(record[4:])
+			encoding, err := ciePointerEncoding(record[4:], pointerSize)
 			if err != nil {
 				return fmt.Errorf("CIE at %#x: %w", offset, err)
 			}
@@ -240,11 +249,11 @@ func (frames *ehFrame) writeHeader(header []byte, frameAddr, headerAddr uint64, 
 			return fmt.Errorf("invalid .eh_frame CIE reference at %#x", offset)
 		}
 		data := record[4:]
-		pc, err := ehValue(&data, encoding&0xf)
+		pc, err := ehValue(&data, encoding&0xf, pointerSize)
 		if err != nil {
 			return err
 		}
-		if _, err := ehValue(&data, encoding&0xf); err != nil { // address range
+		if _, err := ehValue(&data, encoding&0xf, pointerSize); err != nil { // address range
 			return err
 		}
 		switch encoding & 0xf0 {

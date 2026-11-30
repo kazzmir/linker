@@ -89,9 +89,10 @@ objects compiled with -g. This works for both fixed-address executables and
 PIE. Pass -strip-debug to omit the debug sections. Split DWARF and output
 ELF symbol tables are not supported by this feature.
 
-Linux x86-64 executable links combine input .eh_frame records and emit an
-.eh_frame_hdr index and PT_GNU_EH_FRAME when frame descriptions are present.
-Runtime unwinders can use the index in both fixed-address executables and PIE.
+Linux x86-64, i386, AArch64, and ARM32 ELF executable links combine input
+.eh_frame records and emit an .eh_frame_hdr index and PT_GNU_EH_FRAME when
+frame descriptions are present. This indexes DWARF unwind tables; ARM32's
+separate EHABI exception-unwinding tables are not supported.
 
 Use -rdynamic (alias --export-dynamic) to export visible global and weak
 executable definitions to the dynamic symbol table, so libraries loaded with
