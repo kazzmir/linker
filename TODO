@@ -1,0 +1,18 @@
+GNU ld parity gaps found while linking PostgreSQL 19.0
+====================================================
+
+- Emit position-independent executables (PIE). The Go linker currently emits
+  fixed-address ET_EXEC files for this build.
+- Preserve DWARF debug sections and apply their relocations, so debugger and
+  symbolization support is comparable to the default GNU link.
+- Support --export-dynamic (-rdynamic) so dlopen'd PostgreSQL modules, including
+  PL/pgSQL, can resolve symbols from the server executable.
+- Support -rpath and emit DT_RUNPATH (or DT_RPATH when requested).
+- Implement --as-needed so unused shared libraries do not get DT_NEEDED entries.
+- Generate .eh_frame_hdr and PT_GNU_EH_FRAME for indexed stack unwinding.
+- Emit PT_GNU_RELRO for data that should become read-only after relocation.
+- Emit a GNU build ID (--build-id), distinct from the Go linker's revision note.
+- Support copy relocations for non-PIC references to data imported from shared
+  libraries. The PostgreSQL build currently uses PIC to avoid these relocations.
+
+Reproduction and current workarounds: test/postgres-build.md.
