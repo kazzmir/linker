@@ -43,3 +43,26 @@ mkdir "$work/socket"
 
 Use `postgres-link.py --print-command` to capture a shell command for repeated
 linker-only runs without paying for `make` or Python on every sample.
+
+## Profile results
+
+On x86-64 Linux (GCC 15, Go 1.27.3), we relinked the same objects with the
+baseline (`4c4e373`) and optimized linkers. Timing and peak RSS are medians
+of 40 uninstrumented runs per binary, with two warmups and rotating run order.
+CPU and allocation profiles used 24 runs per binary with the temporary Go
+profiling overlay described in [qemu-build.md](qemu-build.md).
+
+| Linker-only metric | Baseline | Optimized |
+| --- | ---: | ---: |
+| Wall time | 312.8 ms | 210.4 ms |
+| Process CPU (user + system) | 298.1 ms | 184.5 ms |
+| Peak RSS | 64.0 MiB | 62.9 MiB |
+| Sampled allocations under `LinkExecutable`, per link | 91.4 MiB | 68.9 MiB |
+
+Repeated ELF section-name searches accounted for about a third of baseline
+CPU samples. Searching once per distinct name in each pass preserved the
+first matching offset (including suffix matches). Reusing decoded symbol
+tables from input selection and keeping the null symbol implicit avoided
+decoding the same tables twice and copying them to prepend a null entry.
+After both changes, the backend binaries differed only in the linker revision
+note. The optimized server started and returned `5050` in the SQL smoke test.
