@@ -69,6 +69,9 @@ in writable data, and executable-local TLS with -ftls-model=local-exec. It
 records the default versions of imported symbols when the library provides
 them. Explicit version requests in input objects, other TLS models, and the
 full set of GCC driver startup files and linker scripts are not supported.
+On x86-64, fixed-address executables support copy relocations for direct
+references to imported data objects with default visibility. Direct non-PIC
+references to imported function addresses are not supported.
 
 To emit a position-independent executable on Linux x86-64, compile with
 -fPIE or -fPIC and pass -pie:
