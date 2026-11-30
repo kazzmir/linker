@@ -32,7 +32,8 @@ requiring copy relocations. Do not add `-no-pie` to the global build flags;
 that also affects GCC's links of PostgreSQL shared modules.
 
 The adapter forwards PostgreSQL's `--export-dynamic` as `-rdynamic`, so
-loadable modules can resolve backend symbols. It also forwards `--as-needed`.
+loadable modules can resolve backend symbols. It also forwards `--as-needed`
+and embeds the configured runtime library search path with `-rpath`.
 The replay uses `libgcc_s.so.1` for GCC integer-division helpers that GCC's
 usual driver link can take from `libgcc.a` instead. To smoke-test as a non-root
 user, install the Go-linked server before running `initdb`:

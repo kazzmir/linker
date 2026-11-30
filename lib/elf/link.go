@@ -326,13 +326,17 @@ const X86_64_NOP = 0x90
 // ExportDynamic adds visible global and weak definitions to the dynamic symbol table.
 // AsNeeded keeps a shared input only if it satisfies a preceding unresolved
 // strong reference from a regular object.
+// RPaths are joined with colons and emitted as DT_RUNPATH, or as DT_RPATH
+// when DisableNewDTags is set.
 type ExecutableOptions struct {
-    Interpreter   string
-    LibraryPaths  map[*goelf.File]string
-    PIE           bool
-    StripDebug    bool
-    ExportDynamic bool
-    AsNeeded      bool
+    Interpreter     string
+    LibraryPaths    map[*goelf.File]string
+    PIE             bool
+    StripDebug      bool
+    ExportDynamic   bool
+    AsNeeded        bool
+    RPaths          []string
+    DisableNewDTags bool
 }
 
 func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
@@ -379,7 +383,7 @@ func createExecutableWithSymbols(inputs []*goelf.File, options ExecutableOptions
     if options.PIE && (first.Machine != goelf.EM_X86_64 || first.Class != goelf.ELFCLASS64 || first.Data != goelf.ELFDATA2LSB) {
         return nil, fmt.Errorf("PIE is currently supported only for little-endian x86-64 ELF inputs")
     }
-    dynamic := options.PIE || options.ExportDynamic
+    dynamic := options.PIE || options.ExportDynamic || len(options.RPaths) != 0
     for _, input := range inputs {
         dynamic = dynamic || input.Type == goelf.ET_DYN
     }

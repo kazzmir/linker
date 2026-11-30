@@ -47,8 +47,15 @@ def main():
         elif flag == "-Wl,--as-needed":
             mode.append("--as-needed")
         elif flag.startswith("-Wl,-rpath,"):
-            # This linker does not write rpath.
-            continue
+            _, _, path, *tags = flag.split(",")
+            mode.append(f"-rpath={path}")
+            for tag in tags:
+                if tag == "--enable-new-dtags":
+                    mode.append("--disable-new-dtags=false")
+                elif tag == "--disable-new-dtags":
+                    mode.append("--disable-new-dtags")
+                else:
+                    raise SystemExit(f"postgres link: unsupported rpath argument {tag}")
         else:
             raise SystemExit(f"postgres link: unsupported GCC argument {flag}")
     # atexit is in libc_nonshared.a and uses __dso_handle from crtbegin.
