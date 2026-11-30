@@ -340,6 +340,7 @@ type ExecutableOptions struct {
     RPaths          []string
     DisableNewDTags bool
     NoRELRO         bool
+    BindNow         bool // Request immediate binding in the dynamic flags.
     BuildID         bool
 }
 
