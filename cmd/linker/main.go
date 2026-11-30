@@ -10,8 +10,12 @@ import (
 	elf2 "github.com/kazzmir/linker/lib/elf"
 )
 
-func gccFile(compiler, name string) (string, error) {
-	data, err := exec.Command(compiler, "-print-file-name="+name).Output()
+func gccFile(compiler, name string, use32Bit bool) (string, error) {
+	args := []string{"-print-file-name=" + name}
+	if use32Bit {
+		args = append(args, "-m32")
+	}
+	data, err := exec.Command(compiler, args...).Output()
 	if err != nil {
 		return "", fmt.Errorf("-libc: ask %s for %s: %w", compiler, name, err)
 	}
@@ -27,17 +31,21 @@ func main() {
 	interpreter := flag.String("dynamic-linker", "", "absolute path to the ELF interpreter (defaults to the Linux loader for the target)")
 	libc := flag.Bool("libc", false, "automatically link crt1.o and libc.so.6 from the GCC toolchain")
 	compiler := flag.String("cc", "gcc", "GCC executable used to find target files for -libc")
+	use32Bit := flag.Bool("m32", false, "ask multilib GCC for 32-bit x86 startup files with -libc")
 	flag.Parse()
 	if *output == "" || flag.NArg() == 0 {
-		log.Fatal("usage: linker -output FILE [-libc] [-cc GCC] [-dynamic-linker PATH] INPUT... (.o, .a, .so)")
+		log.Fatal("usage: linker -output FILE [-libc] [-cc GCC] [-m32] [-dynamic-linker PATH] INPUT... (.o, .a, .so)")
+	}
+	if *use32Bit && !*libc {
+		log.Fatal("-m32 requires -libc; the output architecture is detected from the inputs")
 	}
 	paths := flag.Args()
 	if *libc {
-		crt1Path, err := gccFile(*compiler, "crt1.o")
+		crt1Path, err := gccFile(*compiler, "crt1.o", *use32Bit)
 		if err != nil {
 			log.Fatal(err)
 		}
-		libcPath, err := gccFile(*compiler, "libc.so.6")
+		libcPath, err := gccFile(*compiler, "libc.so.6", *use32Bit)
 		if err != nil {
 			log.Fatal(err)
 		}
