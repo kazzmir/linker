@@ -352,7 +352,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	// also need the loader to add the image's load bias.
 	var relocationBatches [][]executableRelocation
 	var runtimeRelocs, relativeRelocs []executableRelocation
-	var copies []*linkSymbol
+	var copies, copyDefinitions []*linkSymbol
 	var gotSymbols []*linkSymbol
 	type stubKey struct {
 		symbol *linkSymbol
@@ -365,6 +365,8 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	var pltGOT []callStub
 	gotSlots := make(map[*linkSymbol]int)
 	pltSlots := make(map[stubKey]int)
+	canonicalPLT := make(map[*linkSymbol]int)
+	var canonicalSymbols []*linkSymbol
 	zero := &linkSymbol{}
 	var needsGOTBase bool
 	for objIndex, obj := range objects {
@@ -491,7 +493,22 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 				if !supported {
 					return nil, fmt.Errorf("unsupported relocation %v for %s", typ, symbol.Name)
 				}
-				usesPLT := branch && (resolved.imported != nil || machine == goelf.EM_ARM && thumb != (resolved.value&1 != 0))
+				canonical := false
+				if machine == goelf.EM_X86_64 && !options.PIE && resolved.imported != nil {
+					kind := goelf.ST_TYPE(resolved.imported.Info)
+					if kind == goelf.STT_FUNC || kind == goelf.STT_GNU_IFUNC {
+						switch goelf.R_X86_64(code) {
+						case goelf.R_X86_64_PC32, goelf.R_X86_64_32, goelf.R_X86_64_32S:
+							canonical = true
+						case goelf.R_X86_64_64:
+							canonical = target.Flags&goelf.SHF_WRITE == 0
+						}
+					}
+				}
+				if canonical && goelf.ST_VISIBILITY(resolved.imported.Other) != goelf.STV_DEFAULT {
+					return nil, fmt.Errorf("cannot create a canonical PLT address for non-preemptible import %s", symbol.Name)
+				}
+				usesPLT := canonical || branch && (resolved.imported != nil || machine == goelf.EM_ARM && thumb != (resolved.value&1 != 0))
 				if usesPLT && machine == goelf.EM_ARM {
 					bias := int64(-8)
 					if thumb {
@@ -520,6 +537,13 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 						resolved.section = storage
 						bss = append(bss, storage)
 						copies = append(copies, resolved)
+						copyDefinitions = append(copyDefinitions, resolved)
+						// The provider can refer to the same object under a
+						// different name (for example libc's __environ).
+						for _, alias := range copyAliases(resolved, exports, definitions) {
+							alias.section = storage
+							copyDefinitions = append(copyDefinitions, alias)
+						}
 					}
 				}
 				plan := executableRelocation{section: target, symbol: resolved, rela: rela, got: -1, plt: -1}
@@ -578,6 +602,12 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 							pltGOT = append(pltGOT, callStub{slot, thumb})
 						}
 						plan.plt = plt
+						if canonical {
+							if _, exists := canonicalPLT[resolved]; !exists {
+								canonicalSymbols = append(canonicalSymbols, resolved)
+								canonicalPLT[resolved] = plt
+							}
+						}
 					}
 				}
 				if plans == nil {
@@ -631,24 +661,29 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 		dynsym = append(dynsym, entry...)
 		return versions.add(symbol.library, symbol.imported.Version)
 	}
-	var relativeSlots []int
+	var relativeSlots, jumpSlots []int
 	for slot, symbol := range gotSymbols {
 		if symbol.imported != nil && symbol.section == nil {
 			if err := addImport(symbol); err != nil {
 				return nil, err
 			}
-			importSlots = append(importSlots, slot)
+			if _, canonical := canonicalPLT[symbol]; canonical {
+				jumpSlots = append(jumpSlots, slot)
+			} else {
+				importSlots = append(importSlots, slot)
+			}
 		} else if options.PIE && symbol.section != nil {
 			relativeSlots = append(relativeSlots, slot)
 		}
 	}
-	// Direct references may have introduced copies after earlier relocations
-	// were planned. Their absolute pointers can now be resolved locally.
+	// Direct references may have selected copies or canonical PLT addresses
+	// after earlier relocations were planned. Resolve those pointers locally.
 	imports := runtimeRelocs[:0]
-	var copyPointers []executableRelocation
+	var localPointers []executableRelocation
 	for _, reloc := range runtimeRelocs {
-		if reloc.symbol.section != nil {
-			copyPointers = append(copyPointers, reloc)
+		_, canonical := canonicalPLT[reloc.symbol]
+		if reloc.symbol.section != nil || canonical {
+			localPointers = append(localPointers, reloc)
 			continue
 		}
 		if err := addImport(reloc.symbol); err != nil {
@@ -658,14 +693,13 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	runtimeRelocs = imports
 	var dynamicExports []executableExport
-	for _, symbol := range copies {
+	for _, symbol := range copyDefinitions {
 		if err := addImport(symbol); err != nil {
 			return nil, err
 		}
 		// The copy is both a versioned import (for COPY lookup) and a
 		// definition that must interpose references in other objects.
 		input := *symbol.imported
-		input.Info = goelf.ST_INFO(goelf.STB_GLOBAL, goelf.STT_OBJECT)
 		dynamicExports = append(dynamicExports, executableExport{index: importIndices[symbol], name: input.Name, input: input})
 	}
 	for name, symbol := range exportCandidates {
@@ -686,7 +720,13 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 		// Defined exports have the unversioned global index (VER_NDX_GLOBAL).
 		versions.symbols = little.AppendUint16(versions.symbols, 1)
 	}
-	hash := executableHash(len(dynsym)/symSize, dynamicExports)
+	// A canonical PLT symbol is undefined but has a nonzero value. Hash
+	// it so external non-call references can resolve to the same address.
+	lookupSymbols := dynamicExports
+	for _, symbol := range canonicalSymbols {
+		lookupSymbols = append(lookupSymbols, executableExport{index: importIndices[symbol], name: symbol.imported.Name})
+	}
+	hash := executableHash(len(dynsym)/symSize, lookupSymbols)
 	hashSec := newOutputSection(".hash", goelf.SHT_HASH, alloc, 4, 4, hash)
 	symSec := newOutputSection(".dynsym", goelf.SHT_DYNSYM, alloc, uint64(pointerSize), uint64(symSize), dynsym)
 	symSec.Info = 1
@@ -705,6 +745,8 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	strSec := newOutputSection(".dynstr", goelf.SHT_STRTAB, alloc, 1, 0, dynstr)
 	relaData := make([]byte, relocSize*(len(importSlots)+len(runtimeRelocs)+len(relativeSlots)+len(relativeRelocs)+len(copies)))
 	relaSec := newOutputSection(relocName, relocType, alloc, uint64(pointerSize), uint64(relocSize), relaData)
+	jumpData := make([]byte, relocSize*len(jumpSlots))
+	jumpSec := newOutputSection(".rela.plt", goelf.SHT_RELA, alloc, uint64(pointerSize), uint64(relocSize), jumpData)
 	if dynamicLink {
 		ro = append(ro, hashSec, symSec, strSec)
 		if len(versionNeeds) != 0 {
@@ -714,7 +756,17 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			ro = append(ro, relaSec)
 		}
 	}
+	if len(jumpSlots) != 0 {
+		ro = append(ro, jumpSec)
+	}
+	// The call slot must hold the provider address, not the canonical PLT
+	// address. Keep a separate slot for GOT-based address-taking code.
+	canonicalGOT := make(map[*linkSymbol]int)
 	gotCount := len(gotSymbols)
+	for _, symbol := range canonicalSymbols {
+		canonicalGOT[symbol] = gotCount
+		gotCount++
+	}
 	if needsGOTBase && gotCount == 0 {
 		gotCount = 1
 	}
@@ -732,6 +784,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	tags := []goelf.DynTag{goelf.DT_HASH, goelf.DT_SYMTAB, goelf.DT_SYMENT, goelf.DT_STRTAB, goelf.DT_STRSZ}
 	if len(relaData) != 0 {
 		tags = append(tags, relocTags...)
+	}
+	if len(jumpSlots) != 0 {
+		tags = append(tags, goelf.DT_JMPREL, goelf.DT_PLTRELSZ, goelf.DT_PLTREL, goelf.DT_BIND_NOW)
 	}
 	appendArray := func(sections []*ElfSection, addrTag, sizeTag goelf.DynTag) {
 		if len(sections) != 0 {
@@ -888,6 +943,13 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	hashSec.Link, relaSec.Link = indices[symSec], indices[symSec]
 	symSec.Link, dynamic.Link = indices[strSec], indices[strSec]
 	versymSec.Link, verneedSec.Link = indices[symSec], indices[strSec]
+	jumpSec.Link = indices[symSec]
+	pltAddress := func(slot int) uint64 { return pltSec.Addr + uint64(pltEntrySize*slot) }
+	for _, symbol := range canonicalSymbols {
+		address := pltAddress(canonicalPLT[symbol])
+		little.PutUint64(dynsym[int(importIndices[symbol])*symSize+8:], address)
+		putPointer(gotData[canonicalGOT[symbol]*pointerSize:], address)
+	}
 	for _, export := range dynamicExports {
 		entry := dynsym[int(export.index)*symSize:]
 		definition := definitions[export.name]
@@ -937,8 +999,17 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 		writeRuntimeReloc(nextReloc, symbol.address(), importIndices[symbol], uint32(goelf.R_X86_64_COPY), 0)
 		nextReloc++
 	}
-	for _, reloc := range copyPointers {
-		if err := reloc.apply(machine, reloc.symbol.address(), gotSec.Addr); err != nil {
+	for index, slot := range jumpSlots {
+		entry := jumpData[index*relocSize:]
+		little.PutUint64(entry, gotAddress(slot))
+		little.PutUint64(entry[8:], uint64(importIndices[gotSymbols[slot]])<<32|uint64(goelf.R_X86_64_JMP_SLOT))
+	}
+	for _, reloc := range localPointers {
+		address := reloc.symbol.address()
+		if plt, canonical := canonicalPLT[reloc.symbol]; canonical {
+			address = pltAddress(plt)
+		}
+		if err := reloc.apply(machine, address, gotSec.Addr); err != nil {
 			return nil, err
 		}
 	}
@@ -973,10 +1044,14 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 				addr -= tlsEndAddr
 			}
 			if reloc.got != -1 {
-				addr = gotAddress(reloc.got)
+				slot := reloc.got
+				if canonical, ok := canonicalGOT[reloc.symbol]; ok {
+					slot = canonical
+				}
+				addr = gotAddress(slot)
 			}
 			if reloc.plt != -1 {
-				addr = pltSec.Addr + uint64(pltEntrySize*reloc.plt)
+				addr = pltAddress(reloc.plt)
 			}
 			if err := reloc.apply(machine, addr, gotSec.Addr); err != nil {
 				return nil, err
@@ -1001,6 +1076,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	values := []uint64{hashSec.Addr, symSec.Addr, symSec.Entsize, strSec.Addr, strSec.Size}
 	if len(relaData) != 0 {
 		values = append(values, relaSec.Addr, relaSec.Size, relaSec.Entsize)
+	}
+	if len(jumpSlots) != 0 {
+		values = append(values, jumpSec.Addr, jumpSec.Size, uint64(goelf.DT_RELA), 0)
 	}
 	if len(versionNeeds) != 0 {
 		values = append(values, versymSec.Addr, verneedSec.Addr, uint64(verneedSec.Info))

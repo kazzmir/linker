@@ -2,14 +2,13 @@ GNU ld parity gaps found while linking PostgreSQL 19.0
 ====================================================
 
 - Extend .eh_frame_hdr and PT_GNU_EH_FRAME generation beyond x86-64.
-- Support direct non-PIC references to imported function addresses (for
-  example, PostgreSQL emits R_X86_64_32S against memcmp).
 
 Dynamically loaded PIE is implemented for Linux x86-64. Static PIE and PIE
 on other architectures remain future work. DWARF preservation and relocation
 are implemented for x86-64 executable links; split DWARF and DWARF on other
 architectures remain future work. Copy relocations are implemented for
-fixed-address x86-64 executables; PIE, other architectures, and coalescing
-aliases of copied symbols remain future work.
+fixed-address x86-64 executables, including aliases that share the same
+provider storage. PIE copy relocations and other architectures remain future
+work.
 
 Reproduction and current workarounds: test/postgres-build.md.

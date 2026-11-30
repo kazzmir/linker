@@ -43,7 +43,8 @@ func TestExecutableCopyRelocation(t *testing.T) {
 int value __attribute__((aligned(64))) = 41;
 __asm__(".symver value,counter@@V1");
 extern int counter;
-int advance(void) { return ++counter; }
+extern int counter_alias __attribute__((alias("value")));
+int advance(void) { return ++counter_alias; }
 __attribute__((visibility("protected"))) int protected_data = 2;
 `))
 	// Plan both a GOT reference and an absolute pointer before seeing the
@@ -109,6 +110,18 @@ exit:
 			copies++
 		}
 		data = data[24:]
+	}
+	var counterAddress, aliasAddress uint64
+	for _, symbol := range symbols {
+		if symbol.Name == "counter" {
+			counterAddress = symbol.Value
+		}
+		if symbol.Name == "counter_alias" {
+			aliasAddress = symbol.Value
+		}
+	}
+	if counterAddress == 0 || counterAddress != aliasAddress {
+		t.Fatalf("copy aliases do not share storage: %#x and %#x", counterAddress, aliasAddress)
 	}
 	if copies != 1 {
 		t.Fatalf("got %d copy relocations, want 1", copies)

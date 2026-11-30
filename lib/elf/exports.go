@@ -12,8 +12,8 @@ type executableExport struct {
 	input goelf.Symbol
 }
 
-// The loader looks up definitions through this hash table. Undefined imports
-// are referenced directly by relocation index, so they don't need buckets.
+// The loader looks up definitions and canonical PLT symbols through this hash
+// table. Ordinary undefined imports are referenced directly by index.
 func executableHash(symbolCount int, exports []executableExport) []byte {
 	bucketCount := 1 + len(exports)/2
 	data := make([]byte, 4*(2+bucketCount+symbolCount))

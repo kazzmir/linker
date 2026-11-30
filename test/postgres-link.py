@@ -37,6 +37,8 @@ def main():
     for flag in flags:
         if flag.endswith((".o", ".a")):
             inputs.append(str((backend / flag).resolve()))
+        elif flag == "-no-pie" and not options.pie:
+            continue  # Fixed-address output is already the linker's default.
         elif flag == "-lm":
             inputs.append(toolchain_file(compiler, "libm.so.6"))
         elif flag.startswith(("-Wno-", "-Werror=", "-W", "-f", "-O", "-g", "-L")) and not flag.startswith("-Wl,"):

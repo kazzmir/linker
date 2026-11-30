@@ -71,7 +71,8 @@ them. Explicit version requests in input objects, other TLS models, and the
 full set of GCC driver startup files and linker scripts are not supported.
 On x86-64, fixed-address executables support copy relocations for direct
 references to imported data objects with default visibility. Direct non-PIC
-references to imported function addresses are not supported.
+references to imported functions with default visibility use canonical PLT
+stubs, so direct and GOT-based function pointers agree.
 
 To emit a position-independent executable on Linux x86-64, compile with
 -fPIE or -fPIC and pass -pie:
