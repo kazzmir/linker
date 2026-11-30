@@ -48,6 +48,10 @@ use -dynamic-linker to select another interpreter. Shared objects are recorded
 by SONAME when present, or by the path passed on the command line otherwise.
 The runtime loader must be able to find them. For shared libraries without a
 SONAME, an absolute input path works regardless of the working directory.
+Use -rpath PATH (repeatable) to embed a colon-separated runtime search path,
+for example -rpath '$ORIGIN/lib'. This emits DT_RUNPATH by default; pass
+--disable-new-dtags for legacy DT_RPATH. An explicit -rpath requests a
+runtime interpreter even if no shared libraries are specified.
 
 This produces a non-PIE executable with eagerly resolved GOT entries. It
 supports ordinary function calls, GOT-based imports, shared-library addresses
