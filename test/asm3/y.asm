@@ -1,4 +1,9 @@
 global foobar
+global library_value
+
+library_value:
+  mov eax, 42
+  ret
 
 wrong:
   mov ebx, 3
