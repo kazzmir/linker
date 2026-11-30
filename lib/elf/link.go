@@ -323,11 +323,13 @@ const X86_64_NOP = 0x90
 // the original path for shared objects that do not declare a DT_SONAME.
 // PIE requests a dynamically loaded position-independent x86-64 executable.
 // StripDebug omits DWARF, which is otherwise preserved for x86-64 executables.
+// ExportDynamic adds visible global and weak definitions to the dynamic symbol table.
 type ExecutableOptions struct {
-    Interpreter  string
-    LibraryPaths map[*goelf.File]string
-    PIE          bool
-    StripDebug   bool
+    Interpreter   string
+    LibraryPaths  map[*goelf.File]string
+    PIE           bool
+    StripDebug    bool
+    ExportDynamic bool
 }
 
 func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
@@ -347,7 +349,7 @@ func createExecutableWithSymbols(inputs []*goelf.File, options ExecutableOptions
     if options.PIE && (first.Machine != goelf.EM_X86_64 || first.Class != goelf.ELFCLASS64 || first.Data != goelf.ELFDATA2LSB) {
         return nil, fmt.Errorf("PIE is currently supported only for little-endian x86-64 ELF inputs")
     }
-    dynamic := options.PIE
+    dynamic := options.PIE || options.ExportDynamic
     for _, input := range inputs {
         dynamic = dynamic || input.Type == goelf.ET_DYN
     }

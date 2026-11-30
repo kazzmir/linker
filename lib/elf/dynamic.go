@@ -285,6 +285,10 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	// Only global/weak definitions participate in cross-object resolution.
 	definitions := make(map[string]*linkSymbol)
 	weak := make(map[string]bool)
+	var exportCandidates map[string]goelf.Symbol
+	if options.ExportDynamic {
+		exportCandidates = make(map[string]goelf.Symbol)
+	}
 	symbolsByObject := make([][]*linkSymbol, len(objects))
 	for objIndex, obj := range objects {
 		syms := make([]*linkSymbol, len(obj.symbols)+1)
@@ -313,6 +317,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			}
 			definitions[symbol.Name] = definition
 			weak[symbol.Name] = bind == goelf.STB_WEAK
+			if exportCandidates != nil {
+				exportCandidates[symbol.Name] = symbol
+			}
 		}
 	}
 	entry := definitions["_start"]
@@ -604,11 +611,23 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			return nil, err
 		}
 	}
-	// All dynamic symbols are undefined imports. The SysV hash table has one
-	// empty bucket and a zero chain entry for each symbol, including STN_UNDEF.
-	hash := make([]byte, 12+4*(len(dynsym)/symSize))
-	little.PutUint32(hash, 1)
-	little.PutUint32(hash[4:], uint32(len(dynsym)/symSize))
+	var dynamicExports []executableExport
+	for name, symbol := range exportCandidates {
+		visibility := goelf.ST_VISIBILITY(symbol.Other)
+		if name != "" && (visibility == goelf.STV_DEFAULT || visibility == goelf.STV_PROTECTED) {
+			dynamicExports = append(dynamicExports, executableExport{name: name, input: symbol})
+		}
+	}
+	sort.Slice(dynamicExports, func(left, right int) bool { return dynamicExports[left].name < dynamicExports[right].name })
+	for index := range dynamicExports {
+		export := &dynamicExports[index]
+		export.index = uint32(len(dynsym) / symSize)
+		dynsym = little.AppendUint32(dynsym, uint32(addString(export.name)))
+		dynsym = append(dynsym, make([]byte, symSize-4)...)
+		// Defined exports have the unversioned global index (VER_NDX_GLOBAL).
+		versions.symbols = little.AppendUint16(versions.symbols, 1)
+	}
+	hash := executableHash(len(dynsym)/symSize, dynamicExports)
 	hashSec := newOutputSection(".hash", goelf.SHT_HASH, alloc, 4, 4, hash)
 	symSec := newOutputSection(".dynsym", goelf.SHT_DYNSYM, alloc, uint64(pointerSize), uint64(symSize), dynsym)
 	symSec.Info = 1
@@ -756,6 +775,12 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	hashSec.Link, relaSec.Link = indices[symSec], indices[symSec]
 	symSec.Link, dynamic.Link = indices[strSec], indices[strSec]
 	versymSec.Link, verneedSec.Link = indices[symSec], indices[strSec]
+	for _, export := range dynamicExports {
+		entry := dynsym[int(export.index)*symSize:]
+		if err := writeExecutableExport(entry, export, definitions[export.name], indices, tlsProg, class); err != nil {
+			return nil, err
+		}
+	}
 	for slot, symbol := range gotSymbols {
 		if symbol.imported == nil {
 			putPointer(gotData[slot*pointerSize:], symbol.address())
