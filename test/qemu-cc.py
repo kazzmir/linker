@@ -38,6 +38,7 @@ def link(arguments, output, directory):
         check=True,
     )
     inputs = [str(handle)]
+    mode = []
     in_group = False
     group_archives = 0
     for arg in arguments:
@@ -55,12 +56,14 @@ def link(arguments, output, directory):
             inputs.append(arg)
         elif arg == "-lm":
             inputs.append(gcc_file("libm.so.6"))
+        elif arg == "-Wl,--as-needed":
+            mode.append("--as-needed")
         elif arg in {
             "-m64", "-fPIC", "-fno-lto", "-ftls-model=local-exec", "-pthread",
-            "-Wl,--as-needed", "-Wl,--no-undefined", "-Wl,-z,relro", "-Wl,-z,now",
+            "-Wl,--no-undefined", "-Wl,-z,relro", "-Wl,-z,now",
         }:
-            # The Go linker eagerly resolves imports but does not emit RELRO
-            # or implement as-needed. pthread comes from modern glibc.
+            # The Go linker eagerly resolves imports but does not emit RELRO.
+            # pthread comes from modern glibc.
             continue
         else:
             sys.exit(f"qemu link: unsupported argument: {arg}")
@@ -68,7 +71,7 @@ def link(arguments, output, directory):
         sys.exit("qemu link: unterminated archive group")
     inputs.extend(gcc_file(name) for name in ("libgcc_s.so.1", "libc_nonshared.a"))
     print(f"Go linker: {output}", flush=True)
-    subprocess.run([os.environ["GO_LINKER"], "-libc", "-output", output, *inputs], check=True)
+    subprocess.run([os.environ["GO_LINKER"], *mode, "-libc", "-output", output, *inputs], check=True)
 
 
 def main():

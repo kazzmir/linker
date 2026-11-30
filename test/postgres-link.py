@@ -44,8 +44,10 @@ def main():
             continue
         elif flag in ("-Wl,--export-dynamic", "-rdynamic"):
             mode.append("-rdynamic")
-        elif flag == "-Wl,--as-needed" or flag.startswith("-Wl,-rpath,"):
-            # This linker does not implement --as-needed or write rpath.
+        elif flag == "-Wl,--as-needed":
+            mode.append("--as-needed")
+        elif flag.startswith("-Wl,-rpath,"):
+            # This linker does not write rpath.
             continue
         else:
             raise SystemExit(f"postgres link: unsupported GCC argument {flag}")
