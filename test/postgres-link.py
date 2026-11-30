@@ -63,8 +63,10 @@ def main():
         else:
             raise SystemExit(f"postgres link: unsupported GCC argument {flag}")
     # atexit is in libc_nonshared.a and uses __dso_handle from crtbegin.
+    # Like the GCC driver, look in the static runtime before the shared
+    # runtime so --as-needed can drop libgcc_s when no imports remain.
     inputs.extend(toolchain_file(compiler, name) for name in
-                  ("libc_nonshared.a", "libgcc_s.so.1", f"crtend{crt_suffix}.o"))
+                  ("libc_nonshared.a", "libgcc.a", "libgcc_s.so.1", f"crtend{crt_suffix}.o"))
     command = [str(options.linker.resolve()), *mode, "-cc", compiler, "-libc",
                "-output", str(options.output.resolve()), *inputs]
     if options.print_command:

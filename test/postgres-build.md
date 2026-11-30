@@ -38,8 +38,11 @@ GCC's links of PostgreSQL shared modules.
 The adapter forwards PostgreSQL's `--export-dynamic` as `-rdynamic`, so
 loadable modules can resolve backend symbols. It also forwards `--as-needed`
 and embeds the configured runtime library search path with `-rpath`.
-The replay uses `libgcc_s.so.1` for GCC integer-division helpers that GCC's
-usual driver link can take from `libgcc.a` instead. To smoke-test as a non-root
+The replay searches GCC's `libgcc.a` before `libgcc_s.so.1`, so the integer-
+division helpers come from the archive and `--as-needed` can drop the unused
+shared runtime. Check with `readelf -Wd "$work/postgres"`: with the build
+above, the direct dependencies are `libm.so.6` and `libc.so.6`, matching GCC's
+link. To smoke-test as a non-root
 user, install the Go-linked server before running `initdb`:
 
 ```sh
