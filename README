@@ -66,6 +66,11 @@ With -pie, -libc selects Scrt1.o instead of crt1.o. The executable uses a
 runtime interpreter even if you supply your own _start and no shared libraries.
 Static PIE and PIE on other architectures are not supported.
 
+Linux x86-64 executable links preserve and relocate DWARF debug sections from
+objects compiled with -g. This works for both fixed-address executables and
+PIE. Pass -strip-debug to omit the debug sections. Split DWARF and output
+ELF symbol tables are not supported by this feature.
+
 Linking static and shared libraries in the same executable
 
 Pass regular ar archives (.a) and ELF shared libraries (.so) by path. For
