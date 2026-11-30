@@ -87,16 +87,21 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 		pageSize, pltEntrySize = 0x10000, 16
 		defaultInterpreter = "/lib/ld-linux-aarch64.so.1"
 		absolute, globDat = uint32(goelf.R_AARCH64_ABS64), uint32(goelf.R_AARCH64_GLOB_DAT)
-	case goelf.EM_ARM:
+	case goelf.EM_ARM, goelf.EM_386:
 		class = goelf.ELFCLASS32
 		pointerSize, symSize, relocSize = 4, 16, 8
 		headerSize, phSize = 52, 32
-		pltEntrySize = 16
-		defaultInterpreter = "/lib/ld-linux-armhf.so.3"
-		absolute, globDat = uint32(goelf.R_ARM_ABS32), uint32(goelf.R_ARM_GLOB_DAT)
 		relocName, relocType = ".rel.dyn", goelf.SHT_REL
 		relocTags = []goelf.DynTag{goelf.DT_REL, goelf.DT_RELSZ, goelf.DT_RELENT}
-		elfFlags = armEABI5HardFloat
+		if machine == goelf.EM_ARM {
+			pltEntrySize = 16
+			defaultInterpreter = "/lib/ld-linux-armhf.so.3"
+			absolute, globDat = uint32(goelf.R_ARM_ABS32), uint32(goelf.R_ARM_GLOB_DAT)
+			elfFlags = armEABI5HardFloat
+		} else {
+			defaultInterpreter = "/lib/ld-linux.so.2"
+			absolute, globDat = uint32(goelf.R_386_32), uint32(goelf.R_386_GLOB_DAT)
+		}
 	default:
 		return nil, fmt.Errorf("unsupported ELF machine %v", machine)
 	}
@@ -332,7 +337,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 				return nil, fmt.Errorf("invalid relocation size in %s", sec.Name)
 			}
 			var targetData []byte
-			if machine == goelf.EM_ARM {
+			if class == goelf.ELFCLASS32 {
 				targetData, err = target.Data()
 				if err != nil {
 					return nil, err
@@ -340,7 +345,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			}
 			for len(data) != 0 {
 				var rela goelf.Rela64
-				if machine == goelf.EM_ARM {
+				if class == goelf.ELFCLASS32 {
 					rela.Off = uint64(little.Uint32(data))
 					info := little.Uint32(data[4:])
 					code := info & 0xff
@@ -349,7 +354,11 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 						if rela.Off > uint64(len(targetData)) || uint64(len(targetData))-rela.Off < 4 {
 							return nil, fmt.Errorf("relocation outside %s", target.Name)
 						}
-						rela.Addend = arm32Addend(targetData[rela.Off:], goelf.R_ARM(code))
+						if machine == goelf.EM_ARM {
+							rela.Addend = arm32Addend(targetData[rela.Off:], goelf.R_ARM(code))
+						} else {
+							rela.Addend = int64(int32(little.Uint32(targetData[rela.Off:])))
+						}
 					}
 				} else {
 					rela = goelf.Rela64{Off: little.Uint64(data), Info: little.Uint64(data[8:]), Addend: int64(little.Uint64(data[16:]))}
@@ -377,7 +386,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 				if index == 0 {
 					resolved = zero
 				}
-				if machine == goelf.EM_ARM && goelf.R_ARM(code) == goelf.R_ARM_GOTPC {
+				if machine == goelf.EM_ARM && goelf.R_ARM(code) == goelf.R_ARM_GOTPC || machine == goelf.EM_386 && goelf.R_386(code) == goelf.R_386_GOTPC {
 					needsGOTBase = true
 					resolved = zero
 				}
@@ -390,6 +399,8 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 					typ = goelf.R_AARCH64(code)
 				case goelf.EM_ARM:
 					typ = goelf.R_ARM(code)
+				case goelf.EM_386:
+					typ = goelf.R_386(code)
 				}
 				localTLS := resolved.section != nil && resolved.section.Flags&goelf.SHF_TLS != 0
 				if (machine == goelf.EM_X86_64 && code == uint32(goelf.R_X86_64_TPOFF32)) != localTLS {
@@ -404,6 +415,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 					usesGOT, branch, supported = arm32Relocation(goelf.R_ARM(code))
 					_, thumb = arm32Branch(goelf.R_ARM(code))
 					needsGOTBase = needsGOTBase || goelf.R_ARM(code) == goelf.R_ARM_GOTOFF
+				case goelf.EM_386:
+					usesGOT, branch, supported = x86Relocation(goelf.R_386(code))
+					needsGOTBase = needsGOTBase || goelf.R_386(code) == goelf.R_386_GOTOFF
 				default:
 					switch goelf.R_X86_64(code) {
 					case goelf.R_X86_64_GOTPCREL, goelf.R_X86_64_GOTPCRELX, goelf.R_X86_64_REX_GOTPCRELX:
@@ -710,6 +724,10 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			}
 			continue
 		}
+		if machine == goelf.EM_386 {
+			writeX86Stub(stub, gotAddress(call.slot))
+			continue
+		}
 		// jmp *disp32(%rip); 2-byte nop. GLOB_DAT resolved the slot at startup.
 		copy(stub, []byte{0xff, 0x25, 0, 0, 0, 0, 0x66, 0x90})
 		disp := int64(gotAddress(call.slot)) - int64(pltSec.Addr+uint64(index*pltEntrySize+6))
@@ -778,6 +796,12 @@ func (reloc executableRelocation) apply(machine goelf.Machine, addr, gotBase uin
 	}
 	code := goelf.R_TYPE64(reloc.rela.Info)
 	off := reloc.rela.Off
+	if machine == goelf.EM_386 {
+		if err := patchX86(data, off, goelf.R_386(code), addr, reloc.section.Addr+off, gotBase, reloc.rela.Addend); err != nil {
+			return fmt.Errorf("relocation %v in %s: %w", goelf.R_386(code), reloc.section.Name, err)
+		}
+		return nil
+	}
 	if machine == goelf.EM_ARM {
 		typ := goelf.R_ARM(code)
 		if err := patchARM32(data[off:], typ, addr, reloc.section.Addr+off, gotBase, reloc.rela.Addend); err != nil {
