@@ -28,6 +28,7 @@ type linkSymbol struct {
 	value    uint64
 	imported *goelf.Symbol
 	library  string
+	provider *goelf.File
 }
 
 func (symbol *linkSymbol) address() uint64 {
@@ -186,7 +187,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			for index := range symbols {
 				symbol := &symbols[index]
 				if isLibraryExport(*symbol) && exports[symbol.Name] == nil {
-					exports[symbol.Name] = &linkSymbol{imported: symbol, library: name}
+					exports[symbol.Name] = &linkSymbol{imported: symbol, library: name, provider: input}
 				}
 			}
 		case goelf.ET_REL:
@@ -351,6 +352,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	// also need the loader to add the image's load bias.
 	var relocationBatches [][]executableRelocation
 	var runtimeRelocs, relativeRelocs []executableRelocation
+	var copies []*linkSymbol
 	var gotSymbols []*linkSymbol
 	type stubKey struct {
 		symbol *linkSymbol
@@ -505,8 +507,23 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 						return nil, fmt.Errorf("cannot call non-function import %s", symbol.Name)
 					}
 				}
+				// A fixed-address non-PIC reference can require storage in the
+				// executable. Reuse that storage for every reference to the import.
+				if machine == goelf.EM_X86_64 && !options.PIE && resolved.imported != nil && resolved.section == nil {
+					direct := code == uint32(goelf.R_X86_64_PC32) || code == uint32(goelf.R_X86_64_32) || code == uint32(goelf.R_X86_64_32S) ||
+						code == absolute && target.Flags&goelf.SHF_WRITE == 0
+					if direct && goelf.ST_TYPE(resolved.imported.Info) == goelf.STT_OBJECT {
+						storage, err := copyStorage(resolved, pageSize)
+						if err != nil {
+							return nil, err
+						}
+						resolved.section = storage
+						bss = append(bss, storage)
+						copies = append(copies, resolved)
+					}
+				}
 				plan := executableRelocation{section: target, symbol: resolved, rela: rela, got: -1, plt: -1}
-				if resolved.imported != nil {
+				if resolved.imported != nil && resolved.section == nil {
 					kind := goelf.ST_TYPE(resolved.imported.Info)
 					if kind != goelf.STT_TLS && (code == absolute || machine == goelf.EM_ARM && goelf.R_ARM(code) == goelf.R_ARM_TARGET1) && target.Flags&goelf.SHF_WRITE != 0 && target.Flags&goelf.SHF_TLS == 0 {
 						if rela.Off > target.Size || target.Size-rela.Off < uint64(pointerSize) {
@@ -616,7 +633,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	var relativeSlots []int
 	for slot, symbol := range gotSymbols {
-		if symbol.imported != nil {
+		if symbol.imported != nil && symbol.section == nil {
 			if err := addImport(symbol); err != nil {
 				return nil, err
 			}
@@ -625,12 +642,32 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			relativeSlots = append(relativeSlots, slot)
 		}
 	}
+	// Direct references may have introduced copies after earlier relocations
+	// were planned. Their absolute pointers can now be resolved locally.
+	imports := runtimeRelocs[:0]
+	var copyPointers []executableRelocation
 	for _, reloc := range runtimeRelocs {
+		if reloc.symbol.section != nil {
+			copyPointers = append(copyPointers, reloc)
+			continue
+		}
 		if err := addImport(reloc.symbol); err != nil {
 			return nil, err
 		}
+		imports = append(imports, reloc)
 	}
+	runtimeRelocs = imports
 	var dynamicExports []executableExport
+	for _, symbol := range copies {
+		if err := addImport(symbol); err != nil {
+			return nil, err
+		}
+		// The copy is both a versioned import (for COPY lookup) and a
+		// definition that must interpose references in other objects.
+		input := *symbol.imported
+		input.Info = goelf.ST_INFO(goelf.STB_GLOBAL, goelf.STT_OBJECT)
+		dynamicExports = append(dynamicExports, executableExport{index: importIndices[symbol], name: input.Name, input: input})
+	}
 	for name, symbol := range exportCandidates {
 		visibility := goelf.ST_VISIBILITY(symbol.Other)
 		if name != "" && (visibility == goelf.STV_DEFAULT || visibility == goelf.STV_PROTECTED) {
@@ -640,6 +677,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	sort.Slice(dynamicExports, func(left, right int) bool { return dynamicExports[left].name < dynamicExports[right].name })
 	for index := range dynamicExports {
 		export := &dynamicExports[index]
+		if export.index != 0 {
+			continue // already assigned by addImport for a copy
+		}
 		export.index = uint32(len(dynsym) / symSize)
 		dynsym = little.AppendUint32(dynsym, uint32(addString(export.name)))
 		dynsym = append(dynsym, make([]byte, symSize-4)...)
@@ -663,7 +703,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	verneedSec := newOutputSection(".gnu.version_r", goelf.SHT_GNU_VERNEED, alloc, 4, 0, versionNeeds)
 	verneedSec.Info = uint32(len(versions.libraries))
 	strSec := newOutputSection(".dynstr", goelf.SHT_STRTAB, alloc, 1, 0, dynstr)
-	relaData := make([]byte, relocSize*(len(importSlots)+len(runtimeRelocs)+len(relativeSlots)+len(relativeRelocs)))
+	relaData := make([]byte, relocSize*(len(importSlots)+len(runtimeRelocs)+len(relativeSlots)+len(relativeRelocs)+len(copies)))
 	relaSec := newOutputSection(relocName, relocType, alloc, uint64(pointerSize), uint64(relocSize), relaData)
 	if dynamicLink {
 		ro = append(ro, hashSec, symSec, strSec)
@@ -850,12 +890,16 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	versymSec.Link, verneedSec.Link = indices[symSec], indices[strSec]
 	for _, export := range dynamicExports {
 		entry := dynsym[int(export.index)*symSize:]
-		if err := writeExecutableExport(entry, export, definitions[export.name], indices, tlsProg, class); err != nil {
+		definition := definitions[export.name]
+		if definition == nil {
+			definition = exports[export.name] // copy of a shared-library definition
+		}
+		if err := writeExecutableExport(entry, export, definition, indices, tlsProg, class); err != nil {
 			return nil, err
 		}
 	}
 	for slot, symbol := range gotSymbols {
-		if symbol.imported == nil {
+		if symbol.imported == nil || symbol.section != nil {
 			putPointer(gotData[slot*pointerSize:], symbol.address())
 		}
 	}
@@ -888,6 +932,15 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	for _, reloc := range runtimeRelocs {
 		writeRuntimeReloc(nextReloc, reloc.section.Addr+reloc.rela.Off, importIndices[reloc.symbol], absolute, reloc.rela.Addend)
 		nextReloc++
+	}
+	for _, symbol := range copies {
+		writeRuntimeReloc(nextReloc, symbol.address(), importIndices[symbol], uint32(goelf.R_X86_64_COPY), 0)
+		nextReloc++
+	}
+	for _, reloc := range copyPointers {
+		if err := reloc.apply(machine, reloc.symbol.address(), gotSec.Addr); err != nil {
+			return nil, err
+		}
 	}
 	for index, call := range pltGOT {
 		stub := pltData[index*pltEntrySize:]
