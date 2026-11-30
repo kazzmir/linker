@@ -86,8 +86,11 @@ Static PIE and PIE on other architectures are not supported.
 
 Linux x86-64 executable links preserve and relocate DWARF debug sections from
 objects compiled with -g. This works for both fixed-address executables and
-PIE. Pass -strip-debug to omit the debug sections. Split DWARF and output
-ELF symbol tables are not supported by this feature.
+PIE. Pass -strip-debug to omit the debug sections. Split DWARF is not supported.
+
+Linked executables include a non-loaded .symtab and .strtab with local symbols
+and resolved global symbols, separate from .dynsym. Tools such as nm can use
+this table even when -strip-debug omits DWARF.
 
 Linux x86-64, i386, AArch64, and ARM32 ELF executable links combine input
 .eh_frame records and emit an .eh_frame_hdr index and PT_GNU_EH_FRAME when
