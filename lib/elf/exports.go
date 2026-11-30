@@ -43,19 +43,24 @@ func writeExecutableExport(entry []byte, export executableExport, definition *li
 		}
 		value -= tls.Vaddr // STT_TLS values are offsets in PT_TLS, even in a PIE.
 	}
-	if class == goelf.ELFCLASS32 {
-		if value > math.MaxUint32 || export.input.Size > math.MaxUint32 {
-			return fmt.Errorf("dynamic export %s does not fit in ELF32", export.name)
+	return writeSymbolFields(entry, export.input, uint16(sectionIndex), value, class == goelf.ELFCLASS32)
+}
+
+// Write the class-specific fields common to .symtab and .dynsym after st_name.
+func writeSymbolFields(entry []byte, symbol goelf.Symbol, sectionIndex uint16, value uint64, is32 bool) error {
+	if is32 {
+		if value > math.MaxUint32 || symbol.Size > math.MaxUint32 {
+			return fmt.Errorf("symbol %q does not fit in ELF32", symbol.Name)
 		}
 		little.PutUint32(entry[4:], uint32(value))
-		little.PutUint32(entry[8:], uint32(export.input.Size))
-		entry[12], entry[13] = export.input.Info, export.input.Other
-		little.PutUint16(entry[14:], uint16(sectionIndex))
+		little.PutUint32(entry[8:], uint32(symbol.Size))
+		entry[12], entry[13] = symbol.Info, symbol.Other
+		little.PutUint16(entry[14:], sectionIndex)
 	} else {
-		entry[4], entry[5] = export.input.Info, export.input.Other
-		little.PutUint16(entry[6:], uint16(sectionIndex))
+		entry[4], entry[5] = symbol.Info, symbol.Other
+		little.PutUint16(entry[6:], sectionIndex)
 		little.PutUint64(entry[8:], value)
-		little.PutUint64(entry[16:], export.input.Size)
+		little.PutUint64(entry[16:], symbol.Size)
 	}
 	return nil
 }

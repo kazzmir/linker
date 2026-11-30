@@ -49,6 +49,17 @@ func TestCrossArchitectureUnwindHeader(t *testing.T) {
 			if file.Machine != test.machine {
 				t.Fatalf("unexpected machine %v", file.Machine)
 			}
+			symbols, err := file.Symbols()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var foundStart bool
+			for _, symbol := range symbols {
+				foundStart = foundStart || symbol.Name == "_start" && symbol.Value == file.Entry && symbol.Section != goelf.SHN_UNDEF
+			}
+			if !foundStart {
+				t.Fatal("missing _start in static symbol table")
+			}
 			header, frame := file.Section(".eh_frame_hdr"), file.Section(".eh_frame")
 			if header == nil || frame == nil {
 				t.Fatal("missing unwind sections")

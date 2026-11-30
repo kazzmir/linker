@@ -123,6 +123,34 @@ int main(int argc, char **argv) {
 	if err != nil {
 		test.Fatal(err)
 	}
+	symtab := linked.Section(".symtab")
+	if symtab == nil || int(symtab.Link) >= len(linked.Sections) || linked.Sections[symtab.Link].Name != ".strtab" || symtab.Flags&goelf.SHF_ALLOC != 0 {
+		test.Fatal("missing or invalid .symtab/.strtab")
+	}
+	all, err := linked.Symbols()
+	if err != nil {
+		test.Fatal(err)
+	}
+	byName := make(map[string]goelf.Symbol)
+	for index, symbol := range all {
+		if local := goelf.ST_BIND(symbol.Info) == goelf.STB_LOCAL; local != (uint32(index+1) < symtab.Info) {
+			test.Fatalf("wrong local-symbol boundary for %s", symbol.Name)
+		}
+		byName[symbol.Name] = symbol
+	}
+	for _, name := range []string{"earlier", "later", "finish"} {
+		symbol := byName[name]
+		if goelf.ST_TYPE(symbol.Info) != goelf.STT_FUNC || goelf.ST_BIND(symbol.Info) != goelf.STB_LOCAL ||
+			symbol.Section == goelf.SHN_UNDEF || symbol.Value < linked.Sections[symbol.Section].Addr {
+			test.Fatalf("invalid local function %s: %+v", name, symbol)
+		}
+	}
+	if tls := byName["tls_initialized"]; goelf.ST_TYPE(tls.Info) != goelf.STT_TLS || tls.Value != 0 || tls.Section == goelf.SHN_UNDEF {
+		test.Fatalf("invalid TLS symbol: %+v", tls)
+	}
+	if imported := byName["answer"]; goelf.ST_TYPE(imported.Info) != goelf.STT_FUNC || imported.Section != goelf.SHN_UNDEF {
+		test.Fatalf("invalid import symbol: %+v", imported)
+	}
 	var hasDefaultVersion bool
 	for _, symbol := range imports {
 		if symbol.Name == "answer" && symbol.Version == "NEW" && symbol.Library == libPath {
