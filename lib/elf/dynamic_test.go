@@ -2,6 +2,7 @@ package elf
 
 import (
 	goelf "debug/elf"
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,6 +72,7 @@ extern int numbers[];
 static int (*volatile imported_call)(void) = answer;
 static int *volatile imported_data = numbers + 1;
 static volatile int initialized = 42;
+static volatile int *volatile local_data = &initialized;
 static volatile char bss[8192];
 static _Thread_local volatile int tls_initialized __attribute__((aligned(64))) = 7;
 static _Thread_local volatile int tls_zero;
@@ -84,7 +86,7 @@ __attribute__((constructor(200))) static void earlier(void) {
 __attribute__((destructor)) static void finish(void) { puts("finished"); }
 int main(int argc, char **argv) {
     if (argc != 2 || bss[8191] != 0 || answer() != initialized ||
-        imported_call() != initialized || *imported_data != initialized)
+        imported_call() != initialized || *imported_data != initialized || local_data != &initialized)
         return 1;
     if (tls_initialized != 7 || tls_zero != 0 || constructor_order != 12)
         return 2;
@@ -141,5 +143,90 @@ int main(int argc, char **argv) {
 	}
 	if got, err := exec.Command(binaryPath, "hello from libc").CombinedOutput(); err != nil || string(got) != "hello from libc\nfinished\n" {
 		test.Fatalf("linked program: %v, output %q", err, got)
+	}
+
+	test.Run("PIE", func(t *testing.T) {
+		// Scrt1 uses a local GOT slot for main on glibc x86-64.
+		startup := open(run("-print-file-name=Scrt1.o"))
+		pie, err := CreateExecutableWithOptions([]*goelf.File{startup, object, lib, libc}, ExecutableOptions{
+			PIE: true, LibraryPaths: map[*goelf.File]string{lib: libPath},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "pie")
+		if err := WriteExecutable(path, pie); err != nil {
+			t.Fatal(err)
+		}
+		file := open(path)
+		flags, err := file.DynValue(goelf.DT_FLAGS_1)
+		if file.Type != goelf.ET_DYN || err != nil || !reflect.DeepEqual(flags, []uint64{uint64(goelf.DF_1_PIE)}) {
+			t.Fatalf("expected ET_DYN/DF_1_PIE, got %v / %v (%v)", file.Type, flags, err)
+		}
+		for _, prog := range file.Progs {
+			if prog.Type == goelf.PT_LOAD && prog.Vaddr != prog.Off {
+				t.Fatalf("load is not based at zero: %+v", prog.ProgHeader)
+			}
+		}
+		rela, err := file.Section(".rela.dyn").Data()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var relative int
+		for len(rela) >= 24 {
+			info := binary.LittleEndian.Uint64(rela[8:])
+			if goelf.R_TYPE64(info) == uint32(goelf.R_X86_64_RELATIVE) {
+				if goelf.R_SYM64(info) != 0 {
+					t.Fatal("RELATIVE relocation references a symbol")
+				}
+				relative++
+			}
+			rela = rela[24:]
+		}
+		if relative < 3 { // Local data pointer and the init/fini arrays.
+			t.Fatalf("expected local pointer relocations, got %d", relative)
+		}
+		if got, err := exec.Command(path, "hello from libc").CombinedOutput(); err != nil || string(got) != "hello from libc\nfinished\n" {
+			t.Fatalf("linked PIE: %v, output %q", err, got)
+		}
+	})
+
+	test.Run("PIE without libraries", func(t *testing.T) {
+		object := filepath.Join(dir, "bare.o")
+		run("-c", "-o", object, writeSource("bare.S", `
+.text
+.globl _start
+_start:
+    lea local(%rip), %rax
+    cmp ptr(%rip), %rax
+    setne %dil
+    movzbl %dil, %edi
+    mov $60, %eax
+    syscall
+.data
+local: .quad 0
+ptr: .quad local
+`))
+		path := filepath.Join(dir, "bare")
+		if err := LinkExecutable(path, []string{object}, ExecutableOptions{PIE: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := exec.Command(path).CombinedOutput(); err != nil {
+			t.Fatalf("linked PIE: %v, output %q", err, got)
+		}
+	})
+
+	for _, tc := range []struct{ name, source, message string }{
+		{"absolute32", "mov $_start, %eax", "recompile with -fPIE or -fPIC"},
+		{"textrel", "ret; .section .rodata; .quad _start", "would modify read-only section"},
+	} {
+		test.Run(tc.name, func(t *testing.T) {
+			object := filepath.Join(dir, tc.name+".o")
+			run("-c", "-o", object, writeSource(tc.name+".S", ".text\n.globl _start\n_start:\n"+tc.source+"\n"))
+			_, err := CreateExecutableWithOptions([]*goelf.File{open(object)}, ExecutableOptions{PIE: true})
+			if err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("wanted %q, got %v", tc.message, err)
+			}
+		})
 	}
 }

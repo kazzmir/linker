@@ -29,19 +29,27 @@ func gccFile(compiler, name string, use32Bit bool) (string, error) {
 func main() {
 	output := flag.String("output", "", "filename of output executable")
 	interpreter := flag.String("dynamic-linker", "", "absolute path to the ELF interpreter (defaults to the Linux loader for the target)")
-	libc := flag.Bool("libc", false, "automatically link crt1.o and libc.so.6 from the GCC toolchain")
+	pie := flag.Bool("pie", false, "emit a dynamically loaded position-independent executable (x86-64)")
+	libc := flag.Bool("libc", false, "automatically link the startup object and libc.so.6 from the GCC toolchain")
 	compiler := flag.String("cc", "gcc", "GCC executable used to find target files for -libc")
 	use32Bit := flag.Bool("m32", false, "ask multilib GCC for 32-bit x86 startup files with -libc")
 	flag.Parse()
 	if *output == "" || flag.NArg() == 0 {
-		log.Fatal("usage: linker -output FILE [-libc] [-cc GCC] [-m32] [-dynamic-linker PATH] INPUT... (.o, .a, .so)")
+		log.Fatal("usage: linker -output FILE [-pie] [-libc] [-cc GCC] [-m32] [-dynamic-linker PATH] INPUT... (.o, .a, .so)")
 	}
 	if *use32Bit && !*libc {
 		log.Fatal("-m32 requires -libc; the output architecture is detected from the inputs")
 	}
+	if *pie && *use32Bit {
+		log.Fatal("-pie is not supported with -m32")
+	}
 	paths := flag.Args()
 	if *libc {
-		crt1Path, err := gccFile(*compiler, "crt1.o", *use32Bit)
+		startup := "crt1.o"
+		if *pie {
+			startup = "Scrt1.o"
+		}
+		crt1Path, err := gccFile(*compiler, startup, *use32Bit)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -51,7 +59,7 @@ func main() {
 		}
 		paths = append(append([]string{crt1Path}, paths...), libcPath)
 	}
-	if err := elf2.LinkExecutable(*output, paths, elf2.ExecutableOptions{Interpreter: *interpreter}); err != nil {
+	if err := elf2.LinkExecutable(*output, paths, elf2.ExecutableOptions{Interpreter: *interpreter, PIE: *pie}); err != nil {
 		log.Fatal(err)
 	}
 }

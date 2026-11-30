@@ -19,7 +19,15 @@ python3 "$repo/test/postgres-link.py" "$PWD" "$work/go-linker" "$work/postgres"
 
 GCC builds PostgreSQL and links its tools and modules. The adapter replays
 only the final backend executable link with the Go linker, without falling
-back to GCC. PIC compilation allows imported data to use the GOT rather than
+back to GCC. Pass `--pie` to `postgres-link.py` to emit a position-independent
+server using the PIE startup objects. For example:
+
+```sh
+python3 "$repo/test/postgres-link.py" --pie "$PWD" "$work/go-linker" "$work/postgres"
+readelf -h -d "$work/postgres"  # ET_DYN and FLAGS_1: PIE
+```
+
+PIC compilation allows imported data to use the GOT rather than
 requiring copy relocations. Do not add `-no-pie` to the global build flags;
 that also affects GCC's links of PostgreSQL shared modules.
 
