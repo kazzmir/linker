@@ -95,12 +95,15 @@ func is64BitElf(file *ElfFile) bool {
  * This feels kind of hacky, there must be a more straight forward way than just searching.
  */
 func findNameSection(file *ElfFile) (int, error) {
+    // Linked outputs often contain the same names from many input objects.
     var names []string
-
+    seen := make(map[string]bool)
     for _, section := range file.Sections {
-        names = append(names, section.Name)
+        if !seen[section.Name] {
+            names = append(names, section.Name)
+            seen[section.Name] = true
+        }
     }
-
 
     for i, section := range file.Sections {
         /* only consider sections that contain strings in them */
@@ -435,18 +438,22 @@ func writeSectionHeader(file *ElfFile, info ElfInfo, endian binary.ByteOrder, ou
         return err
     }
 
+    offsets := make(map[string]uint32)
     for _, section := range file.Sections {
         /* sh_name */
-        nullName := []byte(section.Name[:])
-        /* add the null terminator */
-        nullName = append(nullName, 0)
-
-        index := bytes.Index(nameData, nullName)
-        if index == -1 {
-            return fmt.Errorf("Could not find name index of section '%v'", section.Name)
+        index, ok := offsets[section.Name]
+        if !ok {
+            // ELF string table entries can refer to suffixes. Preserve the
+            // first matching offset rather than indexing whole strings only.
+            first := bytes.Index(nameData, append([]byte(section.Name), 0))
+            if first == -1 {
+                return fmt.Errorf("Could not find name index of section '%v'", section.Name)
+            }
+            index = uint32(first)
+            offsets[section.Name] = index
         }
 
-        err = write32(writer, endian, uint32(index))
+        err = write32(writer, endian, index)
         if err != nil {
             return err
         }
