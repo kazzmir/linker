@@ -73,6 +73,32 @@ resolve a link-time address (subtract the load bias from a PIE runtime address).
 that exposes the runtime unwind index, and `GNU_RELRO`, which marks pages the
 loader makes read-only after relocation.
 
+## Profiling with DWARF enabled
+
+On x86-64 Linux (GCC 15.2, Go 1.27.3), we profiled the PostgreSQL 19.0 PIE
+link with DWARF, a build ID, and `-z now` enabled. Across 12 baseline CPU
+profiles, collecting DWARF accounted for about 28% of samples, including
+repeated growth of the output buffers. The allocation profiles attributed
+about 216 MiB per link to appending unmerged DWARF data alone.
+
+The linker now reserves bounded capacity from uncompressed input section
+sizes, reads directly into the reserved output buffers when possible, and
+reuses a scratch buffer for ordinary DWARF relocation sections. String-offset
+maps reserve one entry per input string. Compressed input and sections that
+exceed the reservation still use the normal read-and-grow path.
+
+| Linker-only metric | Baseline (`e72d105`) | Optimized |
+| --- | ---: | ---: |
+| Median wall time | 580 ms | 503 ms |
+| Median process CPU (user + system) | 614 ms | 475 ms |
+| Median peak RSS | 209.1 MiB | 155.9 MiB |
+| Sampled allocation volume under `LinkExecutable`, per link | 490 MiB | 186 MiB |
+
+Timings and RSS are from 30 uninstrumented runs per binary, after three
+warmups, alternating which binary went first. Allocation volumes are samples
+from 12 instrumented runs per binary. The linked files were byte-identical,
+including their build IDs, when both linker builds used the same revision note.
+
 ## Historical profile results (without DWARF)
 
 Both binaries in this comparison predate DWARF support and omit debug sections.
