@@ -20,6 +20,7 @@ def main():
     parser.add_argument("build", type=Path, help="configured, built PostgreSQL tree")
     parser.add_argument("linker", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--pie", action="store_true", help="link a position-independent server")
     parser.add_argument("--print-command", action="store_true", help="print a replayable shell command instead")
     options = parser.parse_args()
     backend = options.build.resolve() / "src/backend"
@@ -30,7 +31,8 @@ def main():
     if len(commands) != 1 or Path(commands[0][0]).name != "gcc":
         raise SystemExit("postgres link: expected one final GCC link command")
     compiler, *flags = commands[0][:-2]
-    inputs = [toolchain_file(compiler, "crtbegin.o")]
+    crt_suffix = "S" if options.pie else ""
+    inputs = [toolchain_file(compiler, f"crtbegin{crt_suffix}.o")]
     for flag in flags:
         if flag.endswith((".o", ".a")):
             inputs.append(str((backend / flag).resolve()))
@@ -44,10 +46,12 @@ def main():
             continue
         else:
             raise SystemExit(f"postgres link: unsupported GCC argument {flag}")
-    # atexit is in libc_nonshared.a and uses crtbegin.o's __dso_handle.
+    # atexit is in libc_nonshared.a and uses __dso_handle from crtbegin.
     inputs.extend(toolchain_file(compiler, name) for name in
-                  ("libc_nonshared.a", "libgcc_s.so.1", "crtend.o"))
-    command = [str(options.linker.resolve()), "-cc", compiler, "-libc", "-output", str(options.output.resolve()), *inputs]
+                  ("libc_nonshared.a", "libgcc_s.so.1", f"crtend{crt_suffix}.o"))
+    mode = ["-pie"] if options.pie else []
+    command = [str(options.linker.resolve()), *mode, "-cc", compiler, "-libc",
+               "-output", str(options.output.resolve()), *inputs]
     if options.print_command:
         print(shlex.join(command))
     else:

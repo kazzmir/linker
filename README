@@ -56,6 +56,16 @@ records the default versions of imported symbols when the library provides
 them. Explicit version requests in input objects, other TLS models, and the
 full set of GCC driver startup files and linker scripts are not supported.
 
+To emit a position-independent executable on Linux x86-64, compile with
+-fPIE or -fPIC and pass -pie:
+
+  gcc -fPIE -c test/x.c -o test/x.o
+  ./linker -pie -libc -output test/x test/x.o
+
+With -pie, -libc selects Scrt1.o instead of crt1.o. The executable uses a
+runtime interpreter even if you supply your own _start and no shared libraries.
+Static PIE and PIE on other architectures are not supported.
+
 Linking static and shared libraries in the same executable
 
 Pass regular ar archives (.a) and ELF shared libraries (.so) by path. For
