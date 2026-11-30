@@ -129,6 +129,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	var objects []dynamicObject
 	var debugSections dwarfSections
+	var frames ehFrame
 	var needed []string
 	seen := make(map[string]bool)
 	exports := make(map[string]*linkSymbol)
@@ -239,6 +240,12 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 				out := newOutputSection(sec.Name, sec.Type, flags, alignment, sec.Entsize, data)
 				out.Size = sec.Size
 				obj.sections[index] = out
+				if machine == goelf.EM_X86_64 && sec.Name == ".eh_frame" && sec.Type == goelf.SHT_PROGBITS && flags == alloc && !isTLS {
+					if err := frames.add(out, data); err != nil {
+						return nil, err
+					}
+					continue
+				}
 				if isTLS {
 					out.Flags |= goelf.SHF_TLS
 					tlsAlign = max(tlsAlign, alignment)
@@ -708,6 +715,18 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	// The first LOAD includes the ELF/program headers; subsequent LOADs start
 	// on new pages so that executable and writable mappings never overlap.
 	phCount := uint64(4) // PHDR, read-only LOAD, executable LOAD, GNU_STACK
+	var frameSection, frameHeader *ElfSection
+	var frameHeaderData []byte
+	if len(frames.parts) != 0 {
+		frameSection = newOutputSection(".eh_frame", goelf.SHT_PROGBITS, alloc, max(4, frames.alignment), 0, frames.finish())
+		ro = append(ro, frameSection)
+		if frames.count != 0 {
+			frameHeaderData = make([]byte, 12+8*frames.count)
+			frameHeader = newOutputSection(".eh_frame_hdr", goelf.SHT_PROGBITS, alloc, 4, 0, frameHeaderData)
+			ro = append(ro, frameHeader)
+			phCount++
+		}
+	}
 	hasWritable := len(rw) != 0 || len(bss) != 0
 	if hasWritable {
 		phCount++
@@ -736,6 +755,17 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	out.Progs = append(out.Progs, prog(goelf.PT_PHDR, goelf.PF_R, headerSize, phSize*phCount, phSize*phCount, uint64(pointerSize)))
 	place(ro)
+	if frameSection != nil {
+		for _, part := range frames.parts {
+			offset := uint64(part.offset)
+			if part.offset < 0 {
+				offset = frameSection.Size - 4
+			}
+			part.section.Offset = frameSection.Offset + offset
+			part.section.Addr = frameSection.Addr + offset
+			indices[part.section] = indices[frameSection]
+		}
+	}
 	if dynamicLink {
 		out.Progs = append(out.Progs, prog(goelf.PT_INTERP, goelf.PF_R, interp.Offset, interp.Size, interp.Size, 1))
 	}
@@ -772,6 +802,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	if tlsProg != nil {
 		out.Progs = append(out.Progs, tlsProg)
+	}
+	if frameHeader != nil {
+		out.Progs = append(out.Progs, prog(goelf.PT_GNU_EH_FRAME, goelf.PF_R, frameHeader.Offset, frameHeader.Size, frameHeader.Size, frameHeader.Addralign))
 	}
 	out.Progs = append(out.Progs, &ElfProg{Type: goelf.PT_GNU_STACK, Flags: goelf.PF_R | goelf.PF_W, Align: 16})
 	out.Entry = entry.address()
@@ -870,6 +903,12 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			if err := reloc.apply(machine, addr, gotSec.Addr); err != nil {
 				return nil, err
 			}
+		}
+	}
+
+	if frameHeader != nil {
+		if err := frames.writeHeader(frameHeaderData, frameSection.Addr, frameHeader.Addr, options.PIE); err != nil {
+			return nil, err
 		}
 	}
 
