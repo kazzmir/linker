@@ -802,7 +802,15 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	appendArray(initArrays, goelf.DT_INIT_ARRAY, goelf.DT_INIT_ARRAYSZ)
 	appendArray(finiArrays, goelf.DT_FINI_ARRAY, goelf.DT_FINI_ARRAYSZ)
+	var flags1 goelf.DynFlag1
+	if options.BindNow {
+		tags = append(tags, goelf.DT_FLAGS)
+		flags1 |= goelf.DF_1_NOW
+	}
 	if options.PIE {
+		flags1 |= goelf.DF_1_PIE
+	}
+	if flags1 != 0 {
 		tags = append(tags, goelf.DT_FLAGS_1)
 	}
 	if len(options.RPaths) != 0 {
@@ -1089,8 +1097,11 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			values = append(values, first.Addr, last.Addr+last.Size-first.Addr)
 		}
 	}
-	if options.PIE {
-		values = append(values, uint64(goelf.DF_1_PIE))
+	if options.BindNow {
+		values = append(values, uint64(goelf.DF_BIND_NOW))
+	}
+	if flags1 != 0 {
+		values = append(values, uint64(flags1))
 	}
 	if len(options.RPaths) != 0 {
 		values = append(values, pathOffset)

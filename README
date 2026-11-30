@@ -56,7 +56,10 @@ runtime interpreter even if no shared libraries are specified.
 Dynamically loaded executables use -z relro by default. The loader makes
 .data.rel.ro, the GOT, .dynamic, and init/fini arrays read-only after relocation.
 Ordinary writable data and the TLS template are outside the protected pages.
-Use -z norelro to disable this protection.
+Use -z norelro to disable this protection. Pass -z now to explicitly mark a
+dynamically loaded executable for immediate binding (DF_BIND_NOW and
+DF_1_NOW). The linker already resolves imports eagerly; lazy binding is not
+supported.
 
 Pass --build-id (or --build-id=sha1) to add a GNU build ID readable with
 readelf -n. The ID is the SHA-1 of the linked file with its ID field zeroed,

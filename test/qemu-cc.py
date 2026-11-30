@@ -58,11 +58,11 @@ def link(arguments, output, directory):
             inputs.append(gcc_file("libm.so.6"))
         elif arg == "-Wl,--as-needed":
             mode.append("--as-needed")
-        elif arg in ("-Wl,-z,relro", "-Wl,-z,norelro"):
+        elif arg in ("-Wl,-z,relro", "-Wl,-z,norelro", "-Wl,-z,now"):
             mode.extend(["-z", arg.rsplit(",", 1)[-1]])
         elif arg in {
             "-m64", "-fPIC", "-fno-lto", "-ftls-model=local-exec", "-pthread",
-            "-Wl,--no-undefined", "-Wl,-z,now",
+            "-Wl,--no-undefined",
         }:
             # The Go linker eagerly resolves imports. pthread comes from glibc.
             continue

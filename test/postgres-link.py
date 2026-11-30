@@ -48,6 +48,8 @@ def main():
             mode.append("-rdynamic")
         elif flag == "-Wl,--as-needed":
             mode.append("--as-needed")
+        elif flag in ("-Wl,-z,now", "-Wl,-z,relro", "-Wl,-z,norelro"):
+            mode.extend(["-z", flag.rsplit(",", 1)[-1]])
         elif flag.startswith("-Wl,-rpath,"):
             _, _, path, *tags = flag.split(",")
             mode.append(f"-rpath={path}")

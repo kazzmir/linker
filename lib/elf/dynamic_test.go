@@ -219,6 +219,41 @@ int main(int argc, char **argv) {
 		}
 	})
 
+	for _, testCase := range []struct {
+		name string
+		pie  bool
+		want goelf.DynFlag1
+	}{
+		{"fixed-now", false, goelf.DF_1_NOW},
+		{"pie-now", true, goelf.DF_1_NOW | goelf.DF_1_PIE},
+	} {
+		test.Run(testCase.name, func(t *testing.T) {
+			startup := crt1
+			if testCase.pie {
+				startup = open(run("-print-file-name=Scrt1.o"))
+			}
+			out, err := CreateExecutableWithOptions([]*goelf.File{startup, object, lib, libc}, ExecutableOptions{
+				PIE: testCase.pie, BindNow: true, LibraryPaths: map[*goelf.File]string{lib: libPath},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, testCase.name)
+			if err := WriteExecutable(path, out); err != nil {
+				t.Fatal(err)
+			}
+			file := open(path)
+			for tag, want := range map[goelf.DynTag]uint64{goelf.DT_FLAGS: uint64(goelf.DF_BIND_NOW), goelf.DT_FLAGS_1: uint64(testCase.want)} {
+				if got, err := file.DynValue(tag); err != nil || !reflect.DeepEqual(got, []uint64{want}) {
+					t.Fatalf("%s = %v (%v), want %#x", tag, got, err, want)
+				}
+			}
+			if output, err := exec.Command(path, "hello from libc").CombinedOutput(); err != nil || string(output) != "hello from libc\nfinished\n" {
+				t.Fatalf("run with immediate binding: %v, output %q", err, output)
+			}
+		})
+	}
+
 	test.Run("PIE without libraries", func(t *testing.T) {
 		object := filepath.Join(dir, "bare.o")
 		run("-c", "-o", object, writeSource("bare.S", `
