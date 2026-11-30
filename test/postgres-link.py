@@ -33,6 +33,7 @@ def main():
     compiler, *flags = commands[0][:-2]
     crt_suffix = "S" if options.pie else ""
     inputs = [toolchain_file(compiler, f"crtbegin{crt_suffix}.o")]
+    mode = ["-pie"] if options.pie else []
     for flag in flags:
         if flag.endswith((".o", ".a")):
             inputs.append(str((backend / flag).resolve()))
@@ -41,15 +42,16 @@ def main():
         elif flag.startswith(("-Wno-", "-Werror=", "-W", "-f", "-O", "-g", "-L")) and not flag.startswith("-Wl,"):
             # Compiler diagnostics/codegen and search paths (archives are explicit).
             continue
-        elif flag in ("-Wl,--as-needed", "-Wl,--export-dynamic") or flag.startswith("-Wl,-rpath,"):
-            # This linker does not write rpath or export executable symbols for dlopen.
+        elif flag in ("-Wl,--export-dynamic", "-rdynamic"):
+            mode.append("-rdynamic")
+        elif flag == "-Wl,--as-needed" or flag.startswith("-Wl,-rpath,"):
+            # This linker does not implement --as-needed or write rpath.
             continue
         else:
             raise SystemExit(f"postgres link: unsupported GCC argument {flag}")
     # atexit is in libc_nonshared.a and uses __dso_handle from crtbegin.
     inputs.extend(toolchain_file(compiler, name) for name in
                   ("libc_nonshared.a", "libgcc_s.so.1", f"crtend{crt_suffix}.o"))
-    mode = ["-pie"] if options.pie else []
     command = [str(options.linker.resolve()), *mode, "-cc", compiler, "-libc",
                "-output", str(options.output.resolve()), *inputs]
     if options.print_command:

@@ -1,8 +1,6 @@
 GNU ld parity gaps found while linking PostgreSQL 19.0
 ====================================================
 
-- Support --export-dynamic (-rdynamic) so dlopen'd PostgreSQL modules, including
-  PL/pgSQL, can resolve symbols from the server executable.
 - Support -rpath and emit DT_RUNPATH (or DT_RPATH when requested).
 - Implement --as-needed so unused shared libraries do not get DT_NEEDED entries.
 - Generate .eh_frame_hdr and PT_GNU_EH_FRAME for indexed stack unwinding.
