@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	elf2 "github.com/kazzmir/linker/lib/elf"
@@ -24,6 +25,22 @@ func gccFile(compiler, name string, use32Bit bool) (string, error) {
 		return "", fmt.Errorf("-libc: %s cannot find %s; install glibc development files or pass the paths explicitly without -libc", compiler, name)
 	}
 	return path, nil
+}
+
+type buildIDFlag bool
+
+func (option *buildIDFlag) IsBoolFlag() bool { return true }
+func (option *buildIDFlag) String() string   { return strconv.FormatBool(bool(*option)) }
+func (option *buildIDFlag) Set(value string) error {
+	switch value {
+	case "true", "sha1":
+		*option = true
+	case "false", "none":
+		*option = false
+	default:
+		return fmt.Errorf("unsupported build ID style %q (use sha1 or none)", value)
+	}
+	return nil
 }
 
 func main() {
@@ -49,6 +66,8 @@ func main() {
 		return nil
 	})
 	asNeeded := flag.Bool("as-needed", false, "keep only shared libraries needed by preceding inputs")
+	var buildID buildIDFlag
+	flag.Var(&buildID, "build-id", "emit a GNU build ID (sha1), or disable it (none)")
 	stripDebug := flag.Bool("strip-debug", false, "omit DWARF debug sections from the output")
 	exportDynamic := false
 	flag.BoolVar(&exportDynamic, "rdynamic", false, "export visible executable symbols to the dynamic loader")
@@ -58,7 +77,7 @@ func main() {
 	use32Bit := flag.Bool("m32", false, "ask multilib GCC for 32-bit x86 startup files with -libc")
 	flag.Parse()
 	if *output == "" || flag.NArg() == 0 {
-		log.Fatal("usage: linker -output FILE [-pie] [-rdynamic] [--as-needed] [-rpath PATH] [-z relro|norelro] [--disable-new-dtags] [-strip-debug] [-libc] [-cc GCC] [-m32] [-dynamic-linker PATH] INPUT... (.o, .a, .so)")
+		log.Fatal("usage: linker -output FILE [-pie] [-rdynamic] [--build-id] [--as-needed] [-rpath PATH] [-z relro|norelro] [--disable-new-dtags] [-strip-debug] [-libc] [-cc GCC] [-m32] [-dynamic-linker PATH] INPUT... (.o, .a, .so)")
 	}
 	if *use32Bit && !*libc {
 		log.Fatal("-m32 requires -libc; the output architecture is detected from the inputs")
@@ -82,7 +101,7 @@ func main() {
 		}
 		paths = append(append([]string{crt1Path}, paths...), libcPath)
 	}
-	options := elf2.ExecutableOptions{Interpreter: *interpreter, PIE: *pie, StripDebug: *stripDebug, ExportDynamic: exportDynamic, AsNeeded: *asNeeded, RPaths: rpaths, DisableNewDTags: *disableNewDTags, NoRELRO: noRELRO}
+	options := elf2.ExecutableOptions{Interpreter: *interpreter, PIE: *pie, StripDebug: *stripDebug, ExportDynamic: exportDynamic, AsNeeded: *asNeeded, RPaths: rpaths, DisableNewDTags: *disableNewDTags, NoRELRO: noRELRO, BuildID: bool(buildID)}
 	if err := elf2.LinkExecutable(*output, paths, options); err != nil {
 		log.Fatal(err)
 	}
