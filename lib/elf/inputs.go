@@ -13,6 +13,7 @@ func LinkExecutable(output string, paths []string, options ExecutableOptions) er
 	libraryPaths := make(map[*goelf.File]string)
 	options.LibraryPaths = libraryPaths
 	var inputs []*goelf.File
+	symbolTables := make(map[*goelf.File][]goelf.Symbol)
 	defined, unresolved := make(map[string]bool), make(map[string]bool)
 	define := func(name string) {
 		defined[name] = true
@@ -30,6 +31,7 @@ func LinkExecutable(output string, paths []string, options ExecutableOptions) er
 				unresolved[symbol.Name] = true
 			}
 		}
+		symbolTables[file] = symbols
 		inputs = append(inputs, file)
 		return nil
 	}
@@ -89,6 +91,7 @@ func LinkExecutable(output string, paths []string, options ExecutableOptions) er
 						define(symbol.Name)
 					}
 				}
+				symbolTables[file] = symbols
 				libraryPaths[file] = path
 				inputs = append(inputs, file)
 			} else if err := addObject(file); err != nil {
@@ -96,7 +99,7 @@ func LinkExecutable(output string, paths []string, options ExecutableOptions) er
 			}
 		}
 	}
-	file, err := CreateExecutableWithOptions(inputs, options)
+	file, err := createExecutableWithSymbols(inputs, options, symbolTables)
 	if err != nil {
 		return err
 	}

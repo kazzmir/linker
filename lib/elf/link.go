@@ -331,6 +331,11 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
 }
 
 func CreateExecutableWithOptions(inputs []*goelf.File, options ExecutableOptions) (*ElfFile, error) {
+    return createExecutableWithSymbols(inputs, options, nil)
+}
+
+// symbolTables optionally supplies tables already decoded during input selection.
+func createExecutableWithSymbols(inputs []*goelf.File, options ExecutableOptions, symbolTables map[*goelf.File][]goelf.Symbol) (*ElfFile, error) {
     if len(inputs) == 0 {
         return nil, fmt.Errorf("need at least one elf file to link")
     }
@@ -340,7 +345,7 @@ func CreateExecutableWithOptions(inputs []*goelf.File, options ExecutableOptions
     }
     first := inputs[0]
     if dynamic || first.Machine == goelf.EM_ARM || first.Machine == goelf.EM_386 || first.Class == goelf.ELFCLASS64 && (first.Machine == goelf.EM_X86_64 || first.Machine == goelf.EM_AARCH64) && first.Data == goelf.ELFDATA2LSB {
-        return createELFExecutable(inputs, options, dynamic)
+        return createELFExecutable(inputs, options, dynamic, symbolTables)
     }
     return createStaticExecutable(inputs)
 }
