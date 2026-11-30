@@ -27,8 +27,10 @@ python3 "$repo/test/postgres-link.py" --pie "$PWD" "$work/go-linker" "$work/post
 readelf -h -d "$work/postgres"  # ET_DYN and FLAGS_1: PIE
 ```
 
-PIC compilation allows imported data to use the GOT rather than
-requiring copy relocations. Do not add `-no-pie` to the global build flags;
+Keep PIC enabled for PostgreSQL: the linker now supports copy relocations
+for imported data in fixed-address x86-64 executables, but PostgreSQL's non-PIC
+build also takes imported function addresses directly (for example, `memcmp`),
+which is not yet supported. Do not add `-no-pie` to the global build flags;
 that also affects GCC's links of PostgreSQL shared modules.
 
 The adapter forwards PostgreSQL's `--export-dynamic` as `-rdynamic`, so
