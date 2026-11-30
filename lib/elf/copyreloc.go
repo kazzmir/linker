@@ -3,7 +3,25 @@ package elf
 import (
 	goelf "debug/elf"
 	"fmt"
+	"sort"
 )
+
+func copyAliases(symbol *linkSymbol, imports, definitions map[string]*linkSymbol) []*linkSymbol {
+	var aliases []*linkSymbol
+	object := symbol.imported
+	for name, candidate := range imports {
+		if candidate == symbol || candidate.provider != symbol.provider || candidate.section != nil || definitions[name] != nil {
+			continue
+		}
+		alias := candidate.imported
+		if goelf.ST_TYPE(alias.Info) == goelf.STT_OBJECT && goelf.ST_VISIBILITY(alias.Other) == goelf.STV_DEFAULT &&
+			alias.Section == object.Section && alias.Value == object.Value && alias.Size == object.Size {
+			aliases = append(aliases, candidate)
+		}
+	}
+	sort.Slice(aliases, func(left, right int) bool { return aliases[left].imported.Name < aliases[right].imported.Name })
+	return aliases
+}
 
 func copyStorage(symbol *linkSymbol, pageSize uint64) (*ElfSection, error) {
 	object := symbol.imported
