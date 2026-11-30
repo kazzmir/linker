@@ -4,9 +4,6 @@ GNU ld parity gaps found while linking PostgreSQL 19.0
 - Match GCC's runtime-library selection in the PostgreSQL replay: try libgcc.a
   before libgcc_s.so.1 for integer-division helpers, so --as-needed can omit
   the shared dependency when it is not required.
-- Support explicit -z now metadata (DT_BIND_NOW or the corresponding dynamic
-  flags). Imports are already resolved eagerly by the Go linker's current
-  relocation scheme, but GNU ld marks the PostgreSQL output with NOW.
 - Support ARM32 EHABI exception unwinding (.ARM.exidx/.ARM.extab and
   PT_ARM_EXIDX), which is separate from the implemented DWARF unwind index.
 

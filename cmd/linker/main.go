@@ -54,12 +54,15 @@ func main() {
 	})
 	disableNewDTags := flag.Bool("disable-new-dtags", false, "emit DT_RPATH instead of DT_RUNPATH")
 	noRELRO := false
-	flag.Func("z", "set an ELF option: relro (default) or norelro", func(option string) error {
+	bindNow := false
+	flag.Func("z", "set an ELF option: relro (default), norelro, or now", func(option string) error {
 		switch option {
 		case "relro":
 			noRELRO = false
 		case "norelro":
 			noRELRO = true
+		case "now":
+			bindNow = true
 		default:
 			return fmt.Errorf("unsupported -z option %q", option)
 		}
@@ -77,7 +80,7 @@ func main() {
 	use32Bit := flag.Bool("m32", false, "ask multilib GCC for 32-bit x86 startup files with -libc")
 	flag.Parse()
 	if *output == "" || flag.NArg() == 0 {
-		log.Fatal("usage: linker -output FILE [-pie] [-rdynamic] [--build-id] [--as-needed] [-rpath PATH] [-z relro|norelro] [--disable-new-dtags] [-strip-debug] [-libc] [-cc GCC] [-m32] [-dynamic-linker PATH] INPUT... (.o, .a, .so)")
+		log.Fatal("usage: linker -output FILE [-pie] [-rdynamic] [--build-id] [--as-needed] [-rpath PATH] [-z relro|norelro|now] [--disable-new-dtags] [-strip-debug] [-libc] [-cc GCC] [-m32] [-dynamic-linker PATH] INPUT... (.o, .a, .so)")
 	}
 	if *use32Bit && !*libc {
 		log.Fatal("-m32 requires -libc; the output architecture is detected from the inputs")
@@ -101,7 +104,7 @@ func main() {
 		}
 		paths = append(append([]string{crt1Path}, paths...), libcPath)
 	}
-	options := elf2.ExecutableOptions{Interpreter: *interpreter, PIE: *pie, StripDebug: *stripDebug, ExportDynamic: exportDynamic, AsNeeded: *asNeeded, RPaths: rpaths, DisableNewDTags: *disableNewDTags, NoRELRO: noRELRO, BuildID: bool(buildID)}
+	options := elf2.ExecutableOptions{Interpreter: *interpreter, PIE: *pie, StripDebug: *stripDebug, ExportDynamic: exportDynamic, AsNeeded: *asNeeded, RPaths: rpaths, DisableNewDTags: *disableNewDTags, NoRELRO: noRELRO, BindNow: bindNow, BuildID: bool(buildID)}
 	if err := elf2.LinkExecutable(*output, paths, options); err != nil {
 		log.Fatal(err)
 	}
