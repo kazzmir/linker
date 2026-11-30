@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Replay the final PostgreSQL backend link from a completed GCC build."""
+
+import argparse
+import os
+from pathlib import Path
+import shlex
+import subprocess
+
+
+def toolchain_file(compiler, name):
+    path = subprocess.check_output([compiler, f"-print-file-name={name}"], text=True).strip()
+    if path == name or not Path(path).is_file():
+        raise SystemExit(f"postgres link: {compiler} cannot find {name}")
+    return str(Path(path).resolve())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path, help="configured, built PostgreSQL tree")
+    parser.add_argument("linker", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--print-command", action="store_true", help="print a replayable shell command instead")
+    options = parser.parse_args()
+    backend = options.build.resolve() / "src/backend"
+    listing = subprocess.check_output(
+        ["make", "-n", "-W", "main/main.o", "postgres"], cwd=backend, text=True
+    )
+    commands = [shlex.split(line) for line in listing.splitlines() if line.endswith(" -o postgres")]
+    if len(commands) != 1 or Path(commands[0][0]).name != "gcc":
+        raise SystemExit("postgres link: expected one final GCC link command")
+    compiler, *flags = commands[0][:-2]
+    inputs = [toolchain_file(compiler, "crtbegin.o")]
+    for flag in flags:
+        if flag.endswith((".o", ".a")):
+            inputs.append(str((backend / flag).resolve()))
+        elif flag == "-lm":
+            inputs.append(toolchain_file(compiler, "libm.so.6"))
+        elif flag.startswith(("-Wno-", "-Werror=", "-W", "-f", "-O", "-g", "-L")) and not flag.startswith("-Wl,"):
+            # Compiler diagnostics/codegen and search paths (archives are explicit).
+            continue
+        elif flag in ("-Wl,--as-needed", "-Wl,--export-dynamic") or flag.startswith("-Wl,-rpath,"):
+            # This linker does not write rpath or export executable symbols for dlopen.
+            continue
+        else:
+            raise SystemExit(f"postgres link: unsupported GCC argument {flag}")
+    # atexit is in libc_nonshared.a and uses crtbegin.o's __dso_handle.
+    inputs.extend(toolchain_file(compiler, name) for name in
+                  ("libc_nonshared.a", "libgcc_s.so.1", "crtend.o"))
+    command = [str(options.linker.resolve()), "-cc", compiler, "-libc", "-output", str(options.output.resolve()), *inputs]
+    if options.print_command:
+        print(shlex.join(command))
+    else:
+        os.execv(command[0], command)
+
+
+if __name__ == "__main__":
+    main()

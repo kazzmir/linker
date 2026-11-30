@@ -20,7 +20,7 @@ var little = binary.LittleEndian
 type dynamicObject struct {
 	file     *goelf.File
 	sections []*ElfSection  // indexed by the input section index
-	symbols  []goelf.Symbol // includes the null symbol at index zero
+	symbols  []goelf.Symbol // debug/elf omits the null symbol at ELF index zero
 	symtab   int
 }
 
@@ -69,7 +69,7 @@ func arrayPriority(section *ElfSection) int {
 	return 65535
 }
 
-func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynamicLink bool) (*ElfFile, error) {
+func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynamicLink bool, symbolTables map[*goelf.File][]goelf.Symbol) (*ElfFile, error) {
 	machine := inputs[0].Machine
 	class := goelf.ELFCLASS64
 	pointerSize, symSize, relocSize := 8, 24, 24
@@ -162,9 +162,13 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			}
 			seen[name] = true
 			needed = append(needed, name)
-			symbols, err := input.DynamicSymbols()
-			if err != nil {
-				return nil, fmt.Errorf("read dynamic symbols from %s: %w", name, err)
+			symbols, cached := symbolTables[input]
+			if !cached {
+				var err error
+				symbols, err = input.DynamicSymbols()
+				if err != nil {
+					return nil, fmt.Errorf("read dynamic symbols from %s: %w", name, err)
+				}
 			}
 			for index := range symbols {
 				symbol := &symbols[index]
@@ -245,11 +249,15 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 				}
 			}
 			if obj.symtab != -1 {
-				symbols, err := input.Symbols()
-				if err != nil {
-					return nil, err
+				symbols, cached := symbolTables[input]
+				if !cached {
+					var err error
+					symbols, err = input.Symbols()
+					if err != nil {
+						return nil, err
+					}
 				}
-				obj.symbols = append([]goelf.Symbol{{}}, symbols...)
+				obj.symbols = symbols
 			}
 			objects = append(objects, obj)
 		default:
@@ -263,7 +271,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	weak := make(map[string]bool)
 	symbolsByObject := make([][]*linkSymbol, len(objects))
 	for objIndex, obj := range objects {
-		syms := make([]*linkSymbol, len(obj.symbols))
+		syms := make([]*linkSymbol, len(obj.symbols)+1)
 		symbolsByObject[objIndex] = syms
 		for symIndex, symbol := range obj.symbols {
 			definition := &linkSymbol{value: symbol.Value}
@@ -274,7 +282,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			default:
 				continue
 			}
-			syms[symIndex] = definition
+			syms[symIndex+1] = definition
 			bind := goelf.ST_BIND(symbol.Info)
 			if bind != goelf.STB_GLOBAL && bind != goelf.STB_WEAK {
 				continue
@@ -299,7 +307,8 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	// Plan relocations before layout so we know how large the GOT, PLT, and
 	// runtime relocation table will be. Only imported GOT slots need fixups
 	// from the loader; the fixed executable base makes local slots constant.
-	var relocations, runtimeRelocs []executableRelocation
+	var relocationBatches [][]executableRelocation
+	var runtimeRelocs []executableRelocation
 	var gotSymbols []*linkSymbol
 	type stubKey struct {
 		symbol *linkSymbol
@@ -336,6 +345,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			if len(data)%relocSize != 0 {
 				return nil, fmt.Errorf("invalid relocation size in %s", sec.Name)
 			}
+			// Reserve at most one plan per entry in this section. Keeping the
+			// batches separate avoids repeatedly copying all earlier plans.
+			var plans []executableRelocation
 			var targetData []byte
 			if class == goelf.ELFCLASS32 {
 				targetData, err = target.Data()
@@ -369,10 +381,13 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 					continue
 				}
 				index := goelf.R_SYM64(rela.Info)
-				if int(index) >= len(obj.symbols) {
+				if obj.symtab == -1 || uint64(index) > uint64(len(obj.symbols)) {
 					return nil, fmt.Errorf("invalid symbol index in %s", sec.Name)
 				}
-				symbol := obj.symbols[index]
+				var symbol goelf.Symbol
+				if index != 0 {
+					symbol = obj.symbols[index-1]
+				}
 				resolved := symbolsByObject[objIndex][index]
 				if bind := goelf.ST_BIND(symbol.Info); bind == goelf.STB_GLOBAL || bind == goelf.STB_WEAK {
 					resolved = definitions[symbol.Name]
@@ -483,7 +498,13 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 						plan.plt = plt
 					}
 				}
-				relocations = append(relocations, plan)
+				if plans == nil {
+					plans = make([]executableRelocation, 0, 1+len(data)/relocSize)
+				}
+				plans = append(plans, plan)
+			}
+			if len(plans) != 0 {
+				relocationBatches = append(relocationBatches, plans)
 			}
 		}
 	}
@@ -736,19 +757,21 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 		}
 		little.PutUint32(stub[2:], uint32(disp))
 	}
-	for _, reloc := range relocations {
-		addr := reloc.symbol.address()
-		if machine == goelf.EM_X86_64 && goelf.R_X86_64(goelf.R_TYPE64(reloc.rela.Info)) == goelf.R_X86_64_TPOFF32 {
-			addr -= tlsEndAddr
-		}
-		if reloc.got != -1 {
-			addr = gotAddress(reloc.got)
-		}
-		if reloc.plt != -1 {
-			addr = pltSec.Addr + uint64(pltEntrySize*reloc.plt)
-		}
-		if err := reloc.apply(machine, addr, gotSec.Addr); err != nil {
-			return nil, err
+	for _, plans := range relocationBatches {
+		for _, reloc := range plans {
+			addr := reloc.symbol.address()
+			if machine == goelf.EM_X86_64 && goelf.R_X86_64(goelf.R_TYPE64(reloc.rela.Info)) == goelf.R_X86_64_TPOFF32 {
+				addr -= tlsEndAddr
+			}
+			if reloc.got != -1 {
+				addr = gotAddress(reloc.got)
+			}
+			if reloc.plt != -1 {
+				addr = pltSec.Addr + uint64(pltEntrySize*reloc.plt)
+			}
+			if err := reloc.apply(machine, addr, gotSec.Addr); err != nil {
+				return nil, err
+			}
 		}
 	}
 

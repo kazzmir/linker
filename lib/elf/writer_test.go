@@ -2,6 +2,8 @@ package elf
 
 import (
 	goelf "debug/elf"
+	"encoding/binary"
+	"errors"
 	"io/ioutil"
 	"os"
 	"os/exec"
@@ -79,6 +81,45 @@ func buildWriterFixture(test *testing.T, flags ...string) string {
 		test.Fatalf("gcc: %v\n%s", err, data)
 	}
 	return output
+}
+
+type failingSectionHeaderWriter struct{ err error }
+
+func (w failingSectionHeaderWriter) Seek(int64, int) (int64, error) { return 0, nil }
+func (w failingSectionHeaderWriter) Write([]byte) (int, error)      { return 0, w.err }
+
+func TestWriteSectionHeaderFlushError(t *testing.T) {
+	file := &ElfFile{Sections: []*ElfSection{
+		newOutputSection(".shstrtab", goelf.SHT_STRTAB, 0, 1, 0, []byte("\x00.shstrtab\x00")),
+	}}
+	want := errors.New("write failed")
+	if err := writeSectionHeader(file, ElfInfo{}, binary.LittleEndian, failingSectionHeaderWriter{want}); !errors.Is(err, want) {
+		t.Fatalf("got %v, want %v", err, want)
+	}
+}
+
+func TestWriteSectionHeaderRepeatedSuffix(t *testing.T) {
+	file := &ElfFile{Sections: []*ElfSection{
+		{Name: "suffix"}, {Name: "suffix"},
+		newOutputSection(".shstrtab", goelf.SHT_STRTAB, 0, 1, 0, []byte("\x00prefixsuffix\x00suffix\x00.shstrtab\x00")),
+	}}
+	output, err := os.Create(filepath.Join(t.TempDir(), "headers"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	if err := writeSectionHeader(file, ElfInfo{NameSection: 2}, binary.LittleEndian, output); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		var name [4]byte
+		if _, err := output.ReadAt(name[:], int64(i)*40); err != nil {
+			t.Fatal(err)
+		}
+		if got := binary.LittleEndian.Uint32(name[:]); got != 7 {
+			t.Fatalf("header %d: name offset = %d, want first suffix at 7", i, got)
+		}
+	}
 }
 
 func TestSimpleObjectFile(test *testing.T) {
