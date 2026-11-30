@@ -31,20 +31,20 @@ PIC compilation allows imported data to use the GOT rather than
 requiring copy relocations. Do not add `-no-pie` to the global build flags;
 that also affects GCC's links of PostgreSQL shared modules.
 
-The Go linker does not implement `--export-dynamic`, so the resulting server
-cannot load modules that import backend symbols. In particular, use the
-GCC-linked server for `initdb`, which installs PL/pgSQL. To smoke-test core SQL
-as a non-root user, switch the installed server after initialization:
+The adapter forwards PostgreSQL's `--export-dynamic` as `-rdynamic`, so
+loadable modules can resolve backend symbols. To smoke-test as a non-root
+user, install the Go-linked server before running `initdb`:
 
 ```sh
 bin="$work/install/bin"
-"$bin/initdb" -D "$work/data" --no-locale -A trust
 mv "$bin/postgres" "$bin/postgres.gcc"
 cp "$work/postgres" "$bin/postgres"
+"$bin/initdb" -D "$work/data" --no-locale -A trust
 mkdir "$work/socket"
 "$bin/pg_ctl" -D "$work/data" -l "$work/server.log" \
     -o "-c listen_addresses='' -k $work/socket" -w start
 "$bin/psql" -h "$work/socket" -d postgres -v ON_ERROR_STOP=1 \
+    -c 'DO $$ BEGIN PERFORM 1; END $$;' \
     -c 'SELECT sum(n) FROM generate_series(1, 100) AS s(n);'
 "$bin/pg_ctl" -D "$work/data" -w stop
 ```

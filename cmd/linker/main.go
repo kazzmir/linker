@@ -31,12 +31,15 @@ func main() {
 	interpreter := flag.String("dynamic-linker", "", "absolute path to the ELF interpreter (defaults to the Linux loader for the target)")
 	pie := flag.Bool("pie", false, "emit a dynamically loaded position-independent executable (x86-64)")
 	stripDebug := flag.Bool("strip-debug", false, "omit DWARF debug sections from the output")
+	exportDynamic := false
+	flag.BoolVar(&exportDynamic, "rdynamic", false, "export visible executable symbols to the dynamic loader")
+	flag.BoolVar(&exportDynamic, "export-dynamic", false, "alias for -rdynamic")
 	libc := flag.Bool("libc", false, "automatically link the startup object and libc.so.6 from the GCC toolchain")
 	compiler := flag.String("cc", "gcc", "GCC executable used to find target files for -libc")
 	use32Bit := flag.Bool("m32", false, "ask multilib GCC for 32-bit x86 startup files with -libc")
 	flag.Parse()
 	if *output == "" || flag.NArg() == 0 {
-		log.Fatal("usage: linker -output FILE [-pie] [-strip-debug] [-libc] [-cc GCC] [-m32] [-dynamic-linker PATH] INPUT... (.o, .a, .so)")
+		log.Fatal("usage: linker -output FILE [-pie] [-rdynamic] [-strip-debug] [-libc] [-cc GCC] [-m32] [-dynamic-linker PATH] INPUT... (.o, .a, .so)")
 	}
 	if *use32Bit && !*libc {
 		log.Fatal("-m32 requires -libc; the output architecture is detected from the inputs")
@@ -60,7 +63,8 @@ func main() {
 		}
 		paths = append(append([]string{crt1Path}, paths...), libcPath)
 	}
-	if err := elf2.LinkExecutable(*output, paths, elf2.ExecutableOptions{Interpreter: *interpreter, PIE: *pie, StripDebug: *stripDebug}); err != nil {
+	options := elf2.ExecutableOptions{Interpreter: *interpreter, PIE: *pie, StripDebug: *stripDebug, ExportDynamic: exportDynamic}
+	if err := elf2.LinkExecutable(*output, paths, options); err != nil {
 		log.Fatal(err)
 	}
 }

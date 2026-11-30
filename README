@@ -71,6 +71,12 @@ objects compiled with -g. This works for both fixed-address executables and
 PIE. Pass -strip-debug to omit the debug sections. Split DWARF and output
 ELF symbol tables are not supported by this feature.
 
+Use -rdynamic (alias --export-dynamic) to export visible global and weak
+executable definitions to the dynamic symbol table, so libraries loaded with
+dlopen can resolve them. This requests a dynamically loaded executable, even
+if no shared libraries are specified. It works with both fixed-address output
+and -pie.
+
 Linking static and shared libraries in the same executable
 
 Pass regular ar archives (.a) and ELF shared libraries (.so) by path. For
