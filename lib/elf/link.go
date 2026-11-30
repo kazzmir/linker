@@ -321,9 +321,11 @@ const X86_64_NOP = 0x90
 
 // ExecutableOptions controls dynamic executable linking. LibraryPaths supplies
 // the original path for shared objects that do not declare a DT_SONAME.
+// PIE requests a dynamically loaded position-independent x86-64 executable.
 type ExecutableOptions struct {
-    Interpreter string
+    Interpreter  string
     LibraryPaths map[*goelf.File]string
+    PIE          bool
 }
 
 func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
@@ -339,11 +341,14 @@ func createExecutableWithSymbols(inputs []*goelf.File, options ExecutableOptions
     if len(inputs) == 0 {
         return nil, fmt.Errorf("need at least one elf file to link")
     }
-    dynamic := false
+    first := inputs[0]
+    if options.PIE && (first.Machine != goelf.EM_X86_64 || first.Class != goelf.ELFCLASS64 || first.Data != goelf.ELFDATA2LSB) {
+        return nil, fmt.Errorf("PIE is currently supported only for little-endian x86-64 ELF inputs")
+    }
+    dynamic := options.PIE
     for _, input := range inputs {
         dynamic = dynamic || input.Type == goelf.ET_DYN
     }
-    first := inputs[0]
     if dynamic || first.Machine == goelf.EM_ARM || first.Machine == goelf.EM_386 || first.Class == goelf.ELFCLASS64 && (first.Machine == goelf.EM_X86_64 || first.Machine == goelf.EM_AARCH64) && first.Data == goelf.ELFDATA2LSB {
         return createELFExecutable(inputs, options, dynamic, symbolTables)
     }

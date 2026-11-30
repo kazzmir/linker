@@ -11,9 +11,7 @@ import (
 	"strings"
 )
 
-const (
-	imageBase = 0x400000
-)
+const fixedImageBase = 0x400000
 
 var little = binary.LittleEndian
 
@@ -71,6 +69,10 @@ func arrayPriority(section *ElfSection) int {
 
 func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynamicLink bool, symbolTables map[*goelf.File][]goelf.Symbol) (*ElfFile, error) {
 	machine := inputs[0].Machine
+	imageBase, outputType := uint64(fixedImageBase), goelf.ET_EXEC
+	if options.PIE {
+		imageBase, outputType = 0, goelf.ET_DYN
+	}
 	class := goelf.ELFCLASS64
 	pointerSize, symSize, relocSize := 8, 24, 24
 	headerSize, phSize := uint64(64), uint64(56)
@@ -305,10 +307,10 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 
 	// Plan relocations before layout so we know how large the GOT, PLT, and
-	// runtime relocation table will be. Only imported GOT slots need fixups
-	// from the loader; the fixed executable base makes local slots constant.
+	// runtime relocation table will be. In a PIE, pointers to local sections
+	// also need the loader to add the image's load bias.
 	var relocationBatches [][]executableRelocation
-	var runtimeRelocs []executableRelocation
+	var runtimeRelocs, relativeRelocs []executableRelocation
 	var gotSymbols []*linkSymbol
 	type stubKey struct {
 		symbol *linkSymbol
@@ -477,6 +479,29 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 						return nil, fmt.Errorf("unsupported relocation %v for import %s", typ, symbol.Name)
 					}
 				}
+				if options.PIE && !usesGOT && !usesPLT && !localTLS {
+					switch goelf.R_X86_64(code) {
+					case goelf.R_X86_64_64:
+						if resolved.section != nil {
+							if target.Flags&goelf.SHF_WRITE == 0 {
+								return nil, fmt.Errorf("PIE relocation %v against %s would modify read-only section %s", typ, symbol.Name, target.Name)
+							}
+							if rela.Off > target.Size || target.Size-rela.Off < uint64(pointerSize) {
+								return nil, fmt.Errorf("relocation %v outside %s", typ, target.Name)
+							}
+							relativeRelocs = append(relativeRelocs, plan)
+							continue
+						}
+					case goelf.R_X86_64_32, goelf.R_X86_64_32S:
+						if resolved.section != nil {
+							return nil, fmt.Errorf("PIE cannot use %v against %s: recompile with -fPIE or -fPIC", typ, symbol.Name)
+						}
+					case goelf.R_X86_64_PC32, goelf.R_X86_64_PLT32:
+						if resolved.section == nil {
+							return nil, fmt.Errorf("PIE cannot use %v against an absolute address (%s)", typ, symbol.Name)
+						}
+					}
+				}
 				if usesGOT || usesPLT {
 					slot, ok := gotSlots[resolved]
 					if !ok {
@@ -549,12 +574,15 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 		dynsym = append(dynsym, entry...)
 		return versions.add(symbol.library, symbol.imported.Version)
 	}
+	var relativeSlots []int
 	for slot, symbol := range gotSymbols {
 		if symbol.imported != nil {
 			if err := addImport(symbol); err != nil {
 				return nil, err
 			}
 			importSlots = append(importSlots, slot)
+		} else if options.PIE && symbol.section != nil {
+			relativeSlots = append(relativeSlots, slot)
 		}
 	}
 	for _, reloc := range runtimeRelocs {
@@ -575,7 +603,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	verneedSec := newOutputSection(".gnu.version_r", goelf.SHT_GNU_VERNEED, alloc, 4, 0, versionNeeds)
 	verneedSec.Info = uint32(len(versions.libraries))
 	strSec := newOutputSection(".dynstr", goelf.SHT_STRTAB, alloc, 1, 0, dynstr)
-	relaData := make([]byte, relocSize*(len(importSlots)+len(runtimeRelocs)))
+	relaData := make([]byte, relocSize*(len(importSlots)+len(runtimeRelocs)+len(relativeSlots)+len(relativeRelocs)))
 	relaSec := newOutputSection(relocName, relocType, alloc, uint64(pointerSize), uint64(relocSize), relaData)
 	if dynamicLink {
 		ro = append(ro, hashSec, symSec, strSec)
@@ -619,6 +647,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	appendArray(initArrays, goelf.DT_INIT_ARRAY, goelf.DT_INIT_ARRAYSZ)
 	appendArray(finiArrays, goelf.DT_FINI_ARRAY, goelf.DT_FINI_ARRAYSZ)
+	if options.PIE {
+		tags = append(tags, goelf.DT_FLAGS_1)
+	}
 	dynSize := 2 * pointerSize
 	dynamicData := make([]byte, dynSize*(len(neededOffsets)+len(tags)+1))
 	dynamic := newOutputSection(".dynamic", goelf.SHT_DYNAMIC, writable, uint64(pointerSize), uint64(dynSize), dynamicData)
@@ -639,7 +670,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	if tlsAlign != 0 {
 		phCount++
 	}
-	out := &ElfFile{ElfFileHeader: ElfFileHeader{Class: class, Data: goelf.ELFDATA2LSB, Version: goelf.EV_CURRENT, ByteOrder: little, Type: goelf.ET_EXEC, Machine: machine, Flags: elfFlags}}
+	out := &ElfFile{ElfFileHeader: ElfFileHeader{Class: class, Data: goelf.ELFDATA2LSB, Version: goelf.EV_CURRENT, ByteOrder: little, Type: outputType, Machine: machine, Flags: elfFlags}}
 	out.Sections = []*ElfSection{{}}
 	indices := make(map[*ElfSection]uint32)
 	off := uint64(headerSize + phSize*phCount)
@@ -716,22 +747,35 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			putPointer(gotData[slot*pointerSize:], symbol.address())
 		}
 	}
-	writeRuntimeReloc := func(index int, addr uint64, symbol *linkSymbol, typ uint32, addend int64) {
+	writeRuntimeReloc := func(index int, addr uint64, symIndex, typ uint32, addend int64) {
 		entry := relaData[index*relocSize:]
 		if class == goelf.ELFCLASS32 {
 			little.PutUint32(entry, uint32(addr))
-			little.PutUint32(entry[4:], importIndices[symbol]<<8|typ)
+			little.PutUint32(entry[4:], symIndex<<8|typ)
 			return // REL takes its addend from the original field.
 		}
 		little.PutUint64(entry, addr)
-		little.PutUint64(entry[8:], uint64(importIndices[symbol])<<32|uint64(typ))
+		little.PutUint64(entry[8:], uint64(symIndex)<<32|uint64(typ))
 		little.PutUint64(entry[16:], uint64(addend))
 	}
-	for index, slot := range importSlots {
-		writeRuntimeReloc(index, gotAddress(slot), gotSymbols[slot], globDat, 0)
+	// Emit symbol-free RELATIVE entries before symbol-based relocations.
+	relative := uint32(goelf.R_X86_64_RELATIVE)
+	nextReloc := 0
+	for _, slot := range relativeSlots {
+		writeRuntimeReloc(nextReloc, gotAddress(slot), 0, relative, int64(gotSymbols[slot].address()))
+		nextReloc++
 	}
-	for index, reloc := range runtimeRelocs {
-		writeRuntimeReloc(len(importSlots)+index, reloc.section.Addr+reloc.rela.Off, reloc.symbol, absolute, reloc.rela.Addend)
+	for _, reloc := range relativeRelocs {
+		writeRuntimeReloc(nextReloc, reloc.section.Addr+reloc.rela.Off, 0, relative, int64(reloc.symbol.address())+reloc.rela.Addend)
+		nextReloc++
+	}
+	for _, slot := range importSlots {
+		writeRuntimeReloc(nextReloc, gotAddress(slot), importIndices[gotSymbols[slot]], globDat, 0)
+		nextReloc++
+	}
+	for _, reloc := range runtimeRelocs {
+		writeRuntimeReloc(nextReloc, reloc.section.Addr+reloc.rela.Off, importIndices[reloc.symbol], absolute, reloc.rela.Addend)
+		nextReloc++
 	}
 	for index, call := range pltGOT {
 		stub := pltData[index*pltEntrySize:]
@@ -795,6 +839,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			first, last := sections[0], sections[len(sections)-1]
 			values = append(values, first.Addr, last.Addr+last.Size-first.Addr)
 		}
+	}
+	if options.PIE {
+		values = append(values, uint64(goelf.DF_1_PIE))
 	}
 	for index, tag := range tags {
 		writeTag(tag, values[index])
