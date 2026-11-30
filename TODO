@@ -1,7 +1,7 @@
 GNU ld parity gaps found while linking PostgreSQL 19.0
 ====================================================
 
-- Generate .eh_frame_hdr and PT_GNU_EH_FRAME for indexed stack unwinding.
+- Extend .eh_frame_hdr and PT_GNU_EH_FRAME generation beyond x86-64.
 - Emit PT_GNU_RELRO for data that should become read-only after relocation.
 - Emit a GNU build ID (--build-id), distinct from the Go linker's revision note.
 - Support copy relocations for non-PIC references to data imported from shared
