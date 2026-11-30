@@ -1,24 +1,45 @@
 package elf
 
 import (
+	"bytes"
 	goelf "debug/elf"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 )
 
-// Each input section contributes a range to the output section of the same
-// name. DWARF references to another debug section use offsets, not file or
-// virtual addresses.
+// An input section contributes either a contiguous range or a mapping of
+// string offsets. DWARF section references use offsets, not addresses.
 type dwarfContribution struct {
 	output       *dwarfSection
 	offset, size uint64
+	strings      []dwarfStringOffset
+}
+
+type dwarfStringOffset struct {
+	input, output uint64
+}
+
+func (contribution dwarfContribution) translateStringOffset(offset uint64) (uint64, bool) {
+	if offset >= contribution.size {
+		return 0, false
+	}
+	index := sort.Search(len(contribution.strings), func(index int) bool {
+		return contribution.strings[index].input > offset
+	}) - 1
+	if index < 0 {
+		return 0, false
+	}
+	entry := contribution.strings[index]
+	return entry.output + (offset - entry.input), true
 }
 
 type dwarfSection struct {
-	name  string
-	align uint64
-	data  []byte
+	name     string
+	align    uint64
+	data     []byte
+	interned map[string]uint64
 }
 
 type dwarfSections struct {
@@ -56,10 +77,36 @@ func (sections *dwarfSections) add(input *goelf.Section) (dwarfContribution, err
 		return dwarfContribution{}, fmt.Errorf("unsupported alignment %d for %s", alignment, input.Name)
 	}
 	out.align = max(out.align, alignment)
+	if (name == ".debug_str" || name == ".debug_line_str") && input.Flags&(goelf.SHF_MERGE|goelf.SHF_STRINGS) == goelf.SHF_MERGE|goelf.SHF_STRINGS && input.Entsize == 1 && alignment == 1 {
+		return out.mergeStrings(data)
+	}
 	offset := align(uint64(len(out.data)), alignment)
 	out.data = append(out.data, make([]byte, int(offset)-len(out.data))...)
 	out.data = append(out.data, data...)
-	return dwarfContribution{out, offset, uint64(len(data))}, nil
+	return dwarfContribution{output: out, offset: offset, size: uint64(len(data))}, nil
+}
+
+func (section *dwarfSection) mergeStrings(data []byte) (dwarfContribution, error) {
+	contribution := dwarfContribution{output: section, size: uint64(len(data)), strings: []dwarfStringOffset{}}
+	if section.interned == nil {
+		section.interned = make(map[string]uint64)
+	}
+	for offset := 0; offset < len(data); {
+		length := bytes.IndexByte(data[offset:], 0)
+		if length < 0 {
+			return dwarfContribution{}, fmt.Errorf("unterminated string in %s at %#x", section.name, offset)
+		}
+		text := data[offset : offset+length]
+		out, found := section.interned[string(text)]
+		if !found {
+			out = uint64(len(section.data))
+			section.interned[string(text)] = out
+			section.data = append(section.data, data[offset:offset+length+1]...)
+		}
+		contribution.strings = append(contribution.strings, dwarfStringOffset{uint64(offset), out})
+		offset += length + 1
+	}
+	return contribution, nil
 }
 
 func (sections *dwarfSections) appendTo(file *ElfFile, offset uint64) uint64 {
@@ -96,6 +143,12 @@ func relocateDWARF(obj dynamicObject, definitions map[string]*linkSymbol, tls *E
 		if rel.Type != goelf.SHT_RELA || len(data)%24 != 0 {
 			return fmt.Errorf("invalid DWARF relocation format for %s", rel.Name)
 		}
+		if target.strings != nil && len(data) != 0 {
+			return fmt.Errorf("cannot relocate string table contents in %s", rel.Name)
+		}
+		if len(data) == 0 {
+			continue
+		}
 		dst := target.output.data[target.offset : target.offset+target.size]
 		for len(data) != 0 {
 			offset, info, addend := little.Uint64(data), little.Uint64(data[8:]), little.Uint64(data[16:])
@@ -115,7 +168,19 @@ func relocateDWARF(obj dynamicObject, definitions map[string]*linkSymbol, tls *E
 				bind := goelf.ST_BIND(symbol.Info)
 				switch {
 				case obj.dwarf[uint32(symbol.Section)].output != nil:
-					address = obj.dwarf[uint32(symbol.Section)].offset + symbol.Value
+					contribution := obj.dwarf[uint32(symbol.Section)]
+					if contribution.strings == nil {
+						address = contribution.offset + symbol.Value
+					} else {
+						// The addend is part of the input offset, often the
+						// entire offset when the symbol denotes the section.
+						var ok bool
+						address, ok = contribution.translateStringOffset(symbol.Value + addend)
+						if !ok {
+							return fmt.Errorf("string offset outside %s in %s", contribution.output.name, rel.Name)
+						}
+						addend = 0
+					}
 				case (bind == goelf.STB_GLOBAL || bind == goelf.STB_WEAK) && definitions[symbol.Name] != nil:
 					address = definitions[symbol.Name].address()
 				case int(symbol.Section) < len(obj.sections) && obj.sections[symbol.Section] != nil:
