@@ -86,6 +86,19 @@ On a native ARM64 Linux host, use gcc and run the output directly. For a
 standalone static executable, omit -libc and supply a target object defining
 _start. Output is non-PIE, with no ARM64 TLS or long-range branch veneers.
 
+Linking Linux ARM32 executables
+
+For little-endian ARMv7 hard-float (armhf), use the matching GCC toolchain
+and glibc. Both ARM and Thumb-2 code are supported:
+
+  arm-linux-gnueabihf-gcc -fPIC -c main.c -o main.o
+  ./linker -output app -libc -cc arm-linux-gnueabihf-gcc main.o
+  qemu-arm -L /usr/arm-linux-gnueabihf ./app
+
+As on ARM64, omit -libc and supply _start for standalone static output.
+Output is non-PIE. Soft-float, ARM TLS, runtime exception unwinding, and
+long-range branches are not supported.
+
 
 My understanding of ELF so far is that it is a binary format that is understood by the linux kernel as something that defines an executable piece of code. When the kernel is requested to start executing a new file via the exec() system call the kernel will load the file into memory and maps parts of the executable into memory (by updating the virtual memory maps). ELF also defines the starting address to set the IP register to so that the cpu can start executing code, and the kernel will set this value in the process structure.
 

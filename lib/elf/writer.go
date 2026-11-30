@@ -280,10 +280,8 @@ func writeElfHeader(file *ElfFile, info ElfInfo, endian binary.ByteOrder, writer
         return err
     }
 
-    /* FIXME: e_flags, 0 for x86. Can be other stuff like on SPARC
-     * https://docs.oracle.com/cd/E19120-01/open.solaris/819-0690/chapter6-43405/index.html
-     */
-    err = write32(writer, endian, 0)
+    /* e_flags: processor-specific ABI flags */
+    err = write32(writer, endian, file.Flags)
     if err != nil{
         return err
     }
