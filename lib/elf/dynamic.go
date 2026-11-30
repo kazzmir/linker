@@ -20,6 +20,7 @@ type dynamicObject struct {
 	sections []*ElfSection  // indexed by the input section index
 	symbols  []goelf.Symbol // debug/elf omits the null symbol at ELF index zero
 	symtab   int
+	dwarf    map[uint32]dwarfContribution
 }
 
 type linkSymbol struct {
@@ -127,6 +128,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 		ro = append(ro, interp)
 	}
 	var objects []dynamicObject
+	var debugSections dwarfSections
 	var needed []string
 	seen := make(map[string]bool)
 	exports := make(map[string]*linkSymbol)
@@ -185,6 +187,18 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 					obj.symtab = index
 				}
 				if sec.Flags&alloc == 0 {
+					if machine == goelf.EM_X86_64 && !options.StripDebug {
+						contribution, err := debugSections.add(sec)
+						if err != nil {
+							return nil, err
+						}
+						if contribution.output != nil {
+							if obj.dwarf == nil {
+								obj.dwarf = make(map[uint32]dwarfContribution)
+							}
+							obj.dwarf[uint32(index)] = contribution
+						}
+					}
 					continue
 				}
 				isTLS := sec.Flags&goelf.SHF_TLS != 0
@@ -336,7 +350,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			target := obj.sections[sec.Info]
 			if target == nil {
 				continue
-			} // debug and other non-allocated sections
+			} // DWARF fixups are applied separately after layout.
 			if sec.Type != relocType || int(sec.Link) != obj.symtab || target.Type == goelf.SHT_NOBITS {
 				return nil, fmt.Errorf("unsupported relocation section %s", sec.Name)
 			}
@@ -847,6 +861,13 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 		writeTag(tag, values[index])
 	}
 	writeTag(goelf.DT_NULL, 0)
+
+	for _, obj := range objects {
+		if err := relocateDWARF(obj, definitions, tlsProg); err != nil {
+			return nil, err
+		}
+	}
+	fileEnd = debugSections.appendTo(out, fileEnd)
 
 	shstr := []byte{0}
 	for _, sec := range out.Sections[1:] {

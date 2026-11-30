@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
     return 0;
 }`)
 	objectPath := filepath.Join(dir, "x.o")
-	run("-c", "-fPIE", "-fplt", "-ftls-model=local-exec", "-o", objectPath, mainSource)
+	run("-c", "-g", "-fPIE", "-fplt", "-ftls-model=local-exec", "-o", objectPath, mainSource)
 	object := open(objectPath)
 	if _, err := CreateExecutable([]*goelf.File{object, libc}); err == nil || !strings.Contains(err.Error(), "_start") {
 		test.Fatalf("expected missing entry point error, got %v", err)

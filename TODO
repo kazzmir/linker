@@ -1,8 +1,6 @@
 GNU ld parity gaps found while linking PostgreSQL 19.0
 ====================================================
 
-- Preserve DWARF debug sections and apply their relocations, so debugger and
-  symbolization support is comparable to the default GNU link.
 - Support --export-dynamic (-rdynamic) so dlopen'd PostgreSQL modules, including
   PL/pgSQL, can resolve symbols from the server executable.
 - Support -rpath and emit DT_RUNPATH (or DT_RPATH when requested).
@@ -14,6 +12,8 @@ GNU ld parity gaps found while linking PostgreSQL 19.0
   libraries. The PostgreSQL build currently uses PIC to avoid these relocations.
 
 Dynamically loaded PIE is implemented for Linux x86-64. Static PIE and PIE
-on other architectures remain future work.
+on other architectures remain future work. DWARF preservation and relocation
+are implemented for x86-64 executable links; split DWARF and DWARF on other
+architectures remain future work.
 
 Reproduction and current workarounds: test/postgres-build.md.

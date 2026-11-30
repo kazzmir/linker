@@ -322,10 +322,12 @@ const X86_64_NOP = 0x90
 // ExecutableOptions controls dynamic executable linking. LibraryPaths supplies
 // the original path for shared objects that do not declare a DT_SONAME.
 // PIE requests a dynamically loaded position-independent x86-64 executable.
+// StripDebug omits DWARF, which is otherwise preserved for x86-64 executables.
 type ExecutableOptions struct {
     Interpreter  string
     LibraryPaths map[*goelf.File]string
     PIE          bool
+    StripDebug   bool
 }
 
 func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {

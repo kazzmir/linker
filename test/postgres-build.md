@@ -52,7 +52,16 @@ mkdir "$work/socket"
 Use `postgres-link.py --print-command` to capture a shell command for repeated
 linker-only runs without paying for `make` or Python on every sample.
 
-## Profile results
+## Debug information
+
+The linker now preserves and relocates DWARF from the `-g` inputs on x86-64,
+including with `--pie`. Use `readelf --debug-dump=decodedline "$work/postgres"`
+to inspect source lines, or `addr2line -f -e "$work/postgres" ADDRESS` to
+resolve a link-time address (subtract the load bias from a PIE runtime address).
+
+## Historical profile results (without DWARF)
+
+Both binaries in this comparison predate DWARF support and omit debug sections.
 
 On x86-64 Linux (GCC 15, Go 1.27.3), we relinked the same objects with the
 baseline (`4c4e373`) and optimized linkers. Timing and peak RSS are medians

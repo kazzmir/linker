@@ -85,8 +85,8 @@ func buildWriterFixture(test *testing.T, flags ...string) string {
 
 type failingSectionHeaderWriter struct{ err error }
 
-func (w failingSectionHeaderWriter) Seek(int64, int) (int64, error) { return 0, nil }
-func (w failingSectionHeaderWriter) Write([]byte) (int, error)      { return 0, w.err }
+func (writer failingSectionHeaderWriter) Seek(int64, int) (int64, error) { return 0, nil }
+func (writer failingSectionHeaderWriter) Write([]byte) (int, error)      { return 0, writer.err }
 
 func TestWriteSectionHeaderFlushError(t *testing.T) {
 	file := &ElfFile{Sections: []*ElfSection{
