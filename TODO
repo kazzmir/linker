@@ -1,8 +1,6 @@
 GNU ld parity gaps found while linking PostgreSQL 19.0
 ====================================================
 
-- Emit a full ELF .symtab and its associated .strtab, including local symbols,
-  independently of the dynamic symbol table.
 - Match GCC's runtime-library selection in the PostgreSQL replay: try libgcc.a
   before libgcc_s.so.1 for integer-division helpers, so --as-needed can omit
   the shared dependency when it is not required.

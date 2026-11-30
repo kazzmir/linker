@@ -65,6 +65,7 @@ The linker now preserves and relocates DWARF from the `-g` inputs on x86-64,
 including with `--pie`. Use `readelf --debug-dump=decodedline "$work/postgres"`
 to inspect source lines, or `addr2line -f -e "$work/postgres" ADDRESS` to
 resolve a link-time address (subtract the load bias from a PIE runtime address).
+`nm "$work/postgres"` reads the full ELF symbol table, including local symbols.
 `readelf -Wl "$work/postgres"` also shows `GNU_EH_FRAME`, the program header
 that exposes the runtime unwind index, and `GNU_RELRO`, which marks pages the
 loader makes read-only after relocation.

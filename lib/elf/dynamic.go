@@ -1106,6 +1106,10 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 		}
 	}
 	fileEnd = debugSections.appendTo(out, fileEnd)
+	fileEnd, err := appendExecutableSymbols(out, fileEnd, objects, symbolsByObject, definitions, exports, importIndices, dynsym, indices, tlsProg, pointerSize, symSize)
+	if err != nil {
+		return nil, err
+	}
 
 	shstr := []byte{0}
 	for _, sec := range out.Sections[1:] {
