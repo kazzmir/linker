@@ -32,6 +32,7 @@ type ElfFileHeader struct {
     Type       goelf.Type
     Machine    goelf.Machine
     Entry      uint64
+    Flags      uint32
 }
 
 type DataOpener func() ([]byte, error)
