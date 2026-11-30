@@ -26,7 +26,7 @@ type dwarfSections struct {
 	ordered []*dwarfSection
 }
 
-func (d *dwarfSections) add(input *goelf.Section) (dwarfContribution, error) {
+func (sections *dwarfSections) add(input *goelf.Section) (dwarfContribution, error) {
 	name := input.Name
 	if strings.HasPrefix(name, ".zdebug_") {
 		name = ".debug_" + strings.TrimPrefix(name, ".zdebug_")
@@ -38,14 +38,14 @@ func (d *dwarfSections) add(input *goelf.Section) (dwarfContribution, error) {
 	if err != nil {
 		return dwarfContribution{}, fmt.Errorf("read DWARF section %s: %w", input.Name, err)
 	}
-	if d.byName == nil {
-		d.byName = make(map[string]*dwarfSection)
+	if sections.byName == nil {
+		sections.byName = make(map[string]*dwarfSection)
 	}
-	out := d.byName[name]
+	out := sections.byName[name]
 	if out == nil {
 		out = &dwarfSection{name: name}
-		d.byName[name] = out
-		d.ordered = append(d.ordered, out)
+		sections.byName[name] = out
+		sections.ordered = append(sections.ordered, out)
 	}
 	alignment := max(uint64(1), input.Addralign)
 	// A legacy .zdebug section has no saved uncompressed alignment.
@@ -62,8 +62,8 @@ func (d *dwarfSections) add(input *goelf.Section) (dwarfContribution, error) {
 	return dwarfContribution{out, offset, uint64(len(data))}, nil
 }
 
-func (d *dwarfSections) appendTo(file *ElfFile, offset uint64) uint64 {
-	for _, section := range d.ordered {
+func (sections *dwarfSections) appendTo(file *ElfFile, offset uint64) uint64 {
+	for _, section := range sections.ordered {
 		out := newOutputSection(section.name, goelf.SHT_PROGBITS, 0, section.align, 0, section.data)
 		out.Offset = align(offset, out.Addralign)
 		offset = out.Offset + out.Size
