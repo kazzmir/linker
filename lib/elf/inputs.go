@@ -6,6 +6,52 @@ import (
 	"os"
 )
 
+// inputReferences tracks strong undefined references from selected regular
+// objects. Definitions from retained shared objects can satisfy them too.
+type inputReferences struct {
+	defined, unresolved map[string]bool
+}
+
+func newInputReferences() inputReferences {
+	return inputReferences{make(map[string]bool), make(map[string]bool)}
+}
+
+func (references inputReferences) define(name string) {
+	references.defined[name] = true
+	delete(references.unresolved, name)
+}
+
+func (references inputReferences) addObject(file *goelf.File, symbols []goelf.Symbol) {
+	for _, symbol := range symbols {
+		if isObjectDefinition(file, symbol) {
+			references.define(symbol.Name)
+		} else if symbol.Section == goelf.SHN_UNDEF && goelf.ST_BIND(symbol.Info) == goelf.STB_GLOBAL && !references.defined[symbol.Name] {
+			references.unresolved[symbol.Name] = true
+		}
+	}
+}
+
+func (references inputReferences) addLibrary(symbols []goelf.Symbol, asNeeded bool) bool {
+	if asNeeded {
+		needed := false
+		for _, symbol := range symbols {
+			if references.unresolved[symbol.Name] && isLibraryExport(symbol) {
+				needed = true
+				break
+			}
+		}
+		if !needed {
+			return false
+		}
+	}
+	for _, symbol := range symbols {
+		if isLibraryExport(symbol) {
+			references.define(symbol.Name)
+		}
+	}
+	return true
+}
+
 // LinkExecutable links object files, regular ar archives, and shared objects
 // into output. An archive only satisfies references from preceding inputs;
 // its members are rescanned until no more members are needed.
@@ -14,23 +60,13 @@ func LinkExecutable(output string, paths []string, options ExecutableOptions) er
 	options.LibraryPaths = libraryPaths
 	var inputs []*goelf.File
 	symbolTables := make(map[*goelf.File][]goelf.Symbol)
-	defined, unresolved := make(map[string]bool), make(map[string]bool)
-	define := func(name string) {
-		defined[name] = true
-		delete(unresolved, name)
-	}
+	references := newInputReferences()
 	addObject := func(file *goelf.File) error {
 		symbols, err := objectSymbols(file)
 		if err != nil {
 			return err
 		}
-		for _, symbol := range symbols {
-			if isObjectDefinition(file, symbol) {
-				define(symbol.Name)
-			} else if symbol.Section == goelf.SHN_UNDEF && goelf.ST_BIND(symbol.Info) == goelf.STB_GLOBAL && !defined[symbol.Name] {
-				unresolved[symbol.Name] = true
-			}
-		}
+		references.addObject(file, symbols)
 		symbolTables[file] = symbols
 		inputs = append(inputs, file)
 		return nil
@@ -62,7 +98,7 @@ func LinkExecutable(output string, paths []string, options ExecutableOptions) er
 				for index := range members {
 					member := &members[index]
 					for _, name := range member.defs {
-						if unresolved[name] {
+						if references.unresolved[name] {
 							if err := addObject(member.file); err != nil {
 								return fmt.Errorf("%s(%s): %w", path, member.name, err)
 							}
@@ -86,10 +122,8 @@ func LinkExecutable(output string, paths []string, options ExecutableOptions) er
 				if err != nil {
 					return fmt.Errorf("read dynamic symbols from %s: %w", path, err)
 				}
-				for _, symbol := range symbols {
-					if isLibraryExport(symbol) {
-						define(symbol.Name)
-					}
+				if !references.addLibrary(symbols, options.AsNeeded) {
+					continue
 				}
 				symbolTables[file] = symbols
 				libraryPaths[file] = path

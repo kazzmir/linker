@@ -324,12 +324,15 @@ const X86_64_NOP = 0x90
 // PIE requests a dynamically loaded position-independent x86-64 executable.
 // StripDebug omits DWARF, which is otherwise preserved for x86-64 executables.
 // ExportDynamic adds visible global and weak definitions to the dynamic symbol table.
+// AsNeeded keeps a shared input only if it satisfies a preceding unresolved
+// strong reference from a regular object.
 type ExecutableOptions struct {
     Interpreter   string
     LibraryPaths  map[*goelf.File]string
     PIE           bool
     StripDebug    bool
     ExportDynamic bool
+    AsNeeded      bool
 }
 
 func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
@@ -337,7 +340,34 @@ func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
 }
 
 func CreateExecutableWithOptions(inputs []*goelf.File, options ExecutableOptions) (*ElfFile, error) {
-    return createExecutableWithSymbols(inputs, options, nil)
+    if !options.AsNeeded {
+        return createExecutableWithSymbols(inputs, options, nil)
+    }
+    references := newInputReferences()
+    tables := make(map[*goelf.File][]goelf.Symbol)
+    var selected []*goelf.File
+    for _, input := range inputs {
+        var symbols []goelf.Symbol
+        var err error
+        switch input.Type {
+        case goelf.ET_DYN:
+            symbols, err = input.DynamicSymbols()
+            if err == nil && !references.addLibrary(symbols, true) {
+                continue
+            }
+        case goelf.ET_REL:
+            symbols, err = objectSymbols(input)
+            if err == nil {
+                references.addObject(input, symbols)
+            }
+        }
+        if err != nil {
+            return nil, err
+        }
+        selected = append(selected, input)
+        tables[input] = symbols
+    }
+    return createExecutableWithSymbols(selected, options, tables)
 }
 
 // symbolTables optionally supplies tables already decoded during input selection.
