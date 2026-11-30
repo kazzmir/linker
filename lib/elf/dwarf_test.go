@@ -1,6 +1,7 @@
 package elf
 
 import (
+	"bytes"
 	"debug/dwarf"
 	goelf "debug/elf"
 	"os"
@@ -9,6 +10,31 @@ import (
 	"runtime"
 	"testing"
 )
+
+func TestMergeDWARFStrings(t *testing.T) {
+	section := dwarfSection{name: ".debug_str"}
+	if _, err := section.mergeStrings([]byte("alpha\x00beta\x00")); err != nil {
+		t.Fatal(err)
+	}
+	second, err := section.mergeStrings([]byte("beta\x00alpha\x00gamma\x00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(section.data), "alpha\x00beta\x00gamma\x00"; got != want {
+		t.Fatalf("merged strings = %q, want %q", got, want)
+	}
+	for _, test := range []struct{ input, output uint64 }{{0, 6}, {1, 7}, {5, 0}, {10, 5}, {11, 11}} {
+		if offset, ok := second.translateStringOffset(test.input); !ok || offset != test.output {
+			t.Fatalf("input offset %d maps to %d (%v), want %d", test.input, offset, ok, test.output)
+		}
+	}
+	if _, ok := second.translateStringOffset(second.size); ok {
+		t.Fatal("accepted out-of-bounds offset")
+	}
+	if _, err := section.mergeStrings([]byte("no terminator")); err == nil {
+		t.Fatal("accepted unterminated string table")
+	}
+}
 
 func TestExecutableDWARF(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
@@ -66,6 +92,19 @@ func TestExecutableDWARF(t *testing.T) {
 			for _, prog := range file.Progs {
 				if prog.Type == goelf.PT_LOAD && prog.Off+prog.Filesz > info.Offset {
 					t.Fatal("debug info overlaps a load segment")
+				}
+			}
+			if strings := file.Section(".debug_line_str"); strings != nil {
+				data, err := strings.Data()
+				if err != nil {
+					t.Fatal(err)
+				}
+				seen := make(map[string]bool)
+				for text := range bytes.SplitSeq(bytes.TrimSuffix(data, []byte{0}), []byte{0}) {
+					if seen[string(text)] {
+						t.Fatalf("duplicate output line string %q", text)
+					}
+					seen[string(text)] = true
 				}
 			}
 			data, err := file.DWARF()
