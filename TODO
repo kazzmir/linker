@@ -2,7 +2,6 @@ GNU ld parity gaps found while linking PostgreSQL 19.0
 ====================================================
 
 - Extend .eh_frame_hdr and PT_GNU_EH_FRAME generation beyond x86-64.
-- Emit a GNU build ID (--build-id), distinct from the Go linker's revision note.
 - Support copy relocations for non-PIC references to data imported from shared
   libraries. The PostgreSQL build currently uses PIC to avoid these relocations.
 

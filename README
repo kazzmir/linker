@@ -58,6 +58,11 @@ Dynamically loaded executables use -z relro by default. The loader makes
 Ordinary writable data and the TLS template are outside the protected pages.
 Use -z norelro to disable this protection.
 
+Pass --build-id (or --build-id=sha1) to add a GNU build ID readable with
+readelf -n. The ID is the SHA-1 of the linked file with its ID field zeroed,
+not a promise to match GNU ld's digest. It is stored in a file-only note,
+separate from the Go linker's revision note.
+
 This produces a non-PIE executable with eagerly resolved GOT entries. It
 supports ordinary function calls, GOT-based imports, shared-library addresses
 in writable data, and executable-local TLS with -ftls-model=local-exec. It

@@ -137,5 +137,5 @@ func LinkExecutable(output string, paths []string, options ExecutableOptions) er
 	if err != nil {
 		return err
 	}
-	return WriteExecutable(output, file)
+	return writeExecutable(output, file, options.BuildID)
 }

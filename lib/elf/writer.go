@@ -15,6 +15,7 @@ import (
     "fmt"
     "bytes"
     "bufio"
+    "crypto/sha1"
     goelf "debug/elf"
     "encoding/binary"
 )
@@ -634,7 +635,22 @@ func Write(file *ElfFile, writer io.WriteSeeker) error {
 }
 
 func WriteExecutable(filename string, file *ElfFile) error {
-    stamped, err := withLinkerNote(file, linkerRevision())
+    return writeExecutable(filename, file, false)
+}
+
+func writeExecutable(filename string, file *ElfFile, buildID bool) error {
+    notes := []*ElfSection{elfNote(file, linkerNoteName, linkerNoteOwner, 1, append([]byte(linkerRevision()), 0))}
+    var idNote *ElfSection
+    if buildID {
+        for _, section := range file.Sections {
+            if section.Name == buildIDName {
+                return fmt.Errorf("input already contains %s", buildIDName)
+            }
+        }
+        idNote = buildIDNote(file)
+        notes = append(notes, idNote)
+    }
+    stamped, err := withOutputNotes(file, notes...)
     if err != nil {
         return fmt.Errorf("add linker note: %w", err)
     }
@@ -648,13 +664,31 @@ func WriteExecutable(filename string, file *ElfFile) error {
         fmt.Printf("Warning: could not change permissions of '%v': %v\n", filename, err)
     }
 
-    err = Write(stamped, output)
-    output.Close()
-    if err != nil {
+    if err := Write(stamped, output); err != nil {
+        output.Close()
         return err
     }
+    if idNote != nil {
+        if err := fillBuildID(output, idNote.Offset); err != nil {
+            output.Close()
+            return fmt.Errorf("write GNU build ID: %w", err)
+        }
+    }
+    return output.Close()
+}
 
-    return nil
+// Hash the finished ELF with the build ID descriptor still zeroed; this
+// includes section headers and any padding, but not filesystem metadata.
+func fillBuildID(output *os.File, noteOffset uint64) error {
+    if _, err := output.Seek(0, io.SeekStart); err != nil {
+        return err
+    }
+    digest := sha1.New()
+    if _, err := io.Copy(digest, output); err != nil {
+        return err
+    }
+    _, err := output.WriteAt(digest.Sum(nil), int64(noteOffset + buildIDDescOffset))
+    return err
 }
 
 func WriteSharedLibrary(filename string, file *ElfFile) error {
