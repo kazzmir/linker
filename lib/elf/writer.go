@@ -14,6 +14,7 @@ import (
     "sort"
     "fmt"
     "bytes"
+    "bufio"
     goelf "debug/elf"
     "encoding/binary"
 )
@@ -417,13 +418,17 @@ func writeSections(file *ElfFile, endian binary.ByteOrder, writer io.WriteSeeker
     return nil
 }
 
-func writeSectionHeader(file *ElfFile, info ElfInfo, endian binary.ByteOrder, writer io.WriteSeeker) error {
+func writeSectionHeader(file *ElfFile, info ElfInfo, endian binary.ByteOrder, output io.WriteSeeker) error {
     nameSection := info.NameSection
 
-    _, err := writer.Seek(int64(info.SectionHeaderStart), io.SeekStart)
+    _, err := output.Seek(int64(info.SectionHeaderStart), io.SeekStart)
     if err != nil {
         return err
     }
+
+    // The table is contiguous. Batch writes here without buffering across
+    // the seeks used to lay out section data.
+    writer := bufio.NewWriter(output)
 
     nameData, err := file.Sections[nameSection].Data()
     if err != nil {
@@ -501,7 +506,7 @@ func writeSectionHeader(file *ElfFile, info ElfInfo, endian binary.ByteOrder, wr
         }
     }
 
-    return nil
+    return writer.Flush()
 }
 
 func writeProgramHeader(file *ElfFile, endian binary.ByteOrder, writer io.Writer) error {

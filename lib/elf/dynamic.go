@@ -299,7 +299,8 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	// Plan relocations before layout so we know how large the GOT, PLT, and
 	// runtime relocation table will be. Only imported GOT slots need fixups
 	// from the loader; the fixed executable base makes local slots constant.
-	var relocations, runtimeRelocs []executableRelocation
+	var relocationBatches [][]executableRelocation
+	var runtimeRelocs []executableRelocation
 	var gotSymbols []*linkSymbol
 	type stubKey struct {
 		symbol *linkSymbol
@@ -336,6 +337,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 			if len(data)%relocSize != 0 {
 				return nil, fmt.Errorf("invalid relocation size in %s", sec.Name)
 			}
+			// Reserve at most one plan per entry in this section. Keeping the
+			// batches separate avoids repeatedly copying all earlier plans.
+			var plans []executableRelocation
 			var targetData []byte
 			if class == goelf.ELFCLASS32 {
 				targetData, err = target.Data()
@@ -483,7 +487,13 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 						plan.plt = plt
 					}
 				}
-				relocations = append(relocations, plan)
+				if plans == nil {
+					plans = make([]executableRelocation, 0, 1+len(data)/relocSize)
+				}
+				plans = append(plans, plan)
+			}
+			if len(plans) != 0 {
+				relocationBatches = append(relocationBatches, plans)
 			}
 		}
 	}
@@ -736,19 +746,21 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 		}
 		little.PutUint32(stub[2:], uint32(disp))
 	}
-	for _, reloc := range relocations {
-		addr := reloc.symbol.address()
-		if machine == goelf.EM_X86_64 && goelf.R_X86_64(goelf.R_TYPE64(reloc.rela.Info)) == goelf.R_X86_64_TPOFF32 {
-			addr -= tlsEndAddr
-		}
-		if reloc.got != -1 {
-			addr = gotAddress(reloc.got)
-		}
-		if reloc.plt != -1 {
-			addr = pltSec.Addr + uint64(pltEntrySize*reloc.plt)
-		}
-		if err := reloc.apply(machine, addr, gotSec.Addr); err != nil {
-			return nil, err
+	for _, plans := range relocationBatches {
+		for _, reloc := range plans {
+			addr := reloc.symbol.address()
+			if machine == goelf.EM_X86_64 && goelf.R_X86_64(goelf.R_TYPE64(reloc.rela.Info)) == goelf.R_X86_64_TPOFF32 {
+				addr -= tlsEndAddr
+			}
+			if reloc.got != -1 {
+				addr = gotAddress(reloc.got)
+			}
+			if reloc.plt != -1 {
+				addr = pltSec.Addr + uint64(pltEntrySize*reloc.plt)
+			}
+			if err := reloc.apply(machine, addr, gotSec.Addr); err != nil {
+				return nil, err
+			}
 		}
 	}
 
