@@ -2,7 +2,6 @@ GNU ld parity gaps found while linking PostgreSQL 19.0
 ====================================================
 
 - Support -rpath and emit DT_RUNPATH (or DT_RPATH when requested).
-- Implement --as-needed so unused shared libraries do not get DT_NEEDED entries.
 - Generate .eh_frame_hdr and PT_GNU_EH_FRAME for indexed stack unwinding.
 - Emit PT_GNU_RELRO for data that should become read-only after relocation.
 - Emit a GNU build ID (--build-id), distinct from the Go linker's revision note.

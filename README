@@ -90,7 +90,15 @@ Place an archive after the inputs that reference it. The linker pulls only
 members that satisfy unresolved symbols and rescans that archive for
 references introduced by newly pulled members. Repeat an earlier archive if
 a later input needs it. Thin archives, LTO objects, and archive groups are
-not supported. Shared libraries remain runtime dependencies; archives do not.
+not supported. Shared libraries are runtime dependencies by default; archives
+are not.
+
+Pass --as-needed before the input list to keep only shared libraries that
+satisfy an unresolved strong reference from a preceding object or selected
+archive member. Weak undefined references alone do not keep a library, and
+later objects do not bring back a skipped library. This flag applies to all
+shared inputs; positional toggling and GNU ld's rules for references from
+other shared libraries are not supported.
 
 Linking Linux ARM64 executables
 
