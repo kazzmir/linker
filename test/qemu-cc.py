@@ -58,12 +58,13 @@ def link(arguments, output, directory):
             inputs.append(gcc_file("libm.so.6"))
         elif arg == "-Wl,--as-needed":
             mode.append("--as-needed")
+        elif arg in ("-Wl,-z,relro", "-Wl,-z,norelro"):
+            mode.extend(["-z", arg.rsplit(",", 1)[-1]])
         elif arg in {
             "-m64", "-fPIC", "-fno-lto", "-ftls-model=local-exec", "-pthread",
-            "-Wl,--no-undefined", "-Wl,-z,relro", "-Wl,-z,now",
+            "-Wl,--no-undefined", "-Wl,-z,now",
         }:
-            # The Go linker eagerly resolves imports but does not emit RELRO.
-            # pthread comes from modern glibc.
+            # The Go linker eagerly resolves imports. pthread comes from glibc.
             continue
         else:
             sys.exit(f"qemu link: unsupported argument: {arg}")
