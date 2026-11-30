@@ -138,6 +138,10 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	var objects []dynamicObject
 	var debugSections dwarfSections
+	keepDWARF := machine == goelf.EM_X86_64 && !options.StripDebug
+	if keepDWARF {
+		debugSections.plan(inputs)
+	}
 	var frames ehFrame
 	var needed []string
 	seen := make(map[string]bool)
@@ -197,7 +201,7 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 					obj.symtab = index
 				}
 				if sec.Flags&alloc == 0 {
-					if machine == goelf.EM_X86_64 && !options.StripDebug {
+					if keepDWARF {
 						contribution, err := debugSections.add(sec)
 						if err != nil {
 							return nil, err
@@ -1111,8 +1115,9 @@ func createELFExecutable(inputs []*goelf.File, options ExecutableOptions, dynami
 	}
 	writeTag(goelf.DT_NULL, 0)
 
+	var debugRelocScratch []byte
 	for _, obj := range objects {
-		if err := relocateDWARF(obj, definitions, tlsProg); err != nil {
+		if err := relocateDWARF(obj, definitions, tlsProg, &debugRelocScratch); err != nil {
 			return nil, err
 		}
 	}

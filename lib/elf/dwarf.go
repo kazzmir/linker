@@ -43,51 +43,108 @@ type dwarfSection struct {
 }
 
 type dwarfSections struct {
-	byName  map[string]*dwarfSection
-	ordered []*dwarfSection
+	byName   map[string]*dwarfSection
+	ordered  []*dwarfSection
+	capacity map[string]uint64
 }
 
-func (sections *dwarfSections) add(input *goelf.Section) (dwarfContribution, error) {
+func dwarfSectionName(input *goelf.Section) string {
 	name := input.Name
 	if strings.HasPrefix(name, ".zdebug_") {
 		name = ".debug_" + strings.TrimPrefix(name, ".zdebug_")
 	}
 	if input.Type != goelf.SHT_PROGBITS || !strings.HasPrefix(name, ".debug_") || strings.HasSuffix(name, ".dwo") {
-		return dwarfContribution{}, nil
+		return ""
 	}
-	data, err := input.Data()
-	if err != nil {
-		return dwarfContribution{}, fmt.Errorf("read DWARF section %s: %w", input.Name, err)
+	return name
+}
+
+func dwarfSectionAlignment(input *goelf.Section, name string) uint64 {
+	if input.Name != name { // Legacy .zdebug has no saved uncompressed alignment.
+		return 1
+	}
+	return max(uint64(1), input.Addralign)
+}
+
+func mergeableDWARFStrings(input *goelf.Section, name string, alignment uint64) bool {
+	const flags = goelf.SHF_MERGE | goelf.SHF_STRINGS
+	return (name == ".debug_str" || name == ".debug_line_str") && input.Flags&flags == flags && input.Entsize == 1 && alignment == 1
+}
+
+// Reserve space for concatenated sections up front, avoiding repeated copies of
+// all preceding objects' DWARF. Bound the speculative allocation from headers;
+// larger sections still grow as data is successfully read.
+func (sections *dwarfSections) plan(inputs []*goelf.File) {
+	remaining := uint64(64 << 20)
+	sections.capacity = make(map[string]uint64)
+	for _, input := range inputs {
+		if input.Type != goelf.ET_REL {
+			continue
+		}
+		for _, section := range input.Sections {
+			name := dwarfSectionName(section)
+			if name == "" || section.Name != name || section.Flags&(goelf.SHF_ALLOC|goelf.SHF_COMPRESSED) != 0 {
+				continue
+			}
+			alignment := dwarfSectionAlignment(section, name)
+			if alignment > 0x10000 || alignment&(alignment-1) != 0 || mergeableDWARFStrings(section, name, alignment) {
+				continue
+			}
+			previous := sections.capacity[name]
+			padding := align(previous, alignment) - previous
+			if padding <= remaining && section.Size <= remaining-padding {
+				growth := padding + section.Size
+				sections.capacity[name] = previous + growth
+				remaining -= growth
+			}
+		}
+	}
+}
+
+func (sections *dwarfSections) add(input *goelf.Section) (dwarfContribution, error) {
+	name := dwarfSectionName(input)
+	if name == "" {
+		return dwarfContribution{}, nil
 	}
 	if sections.byName == nil {
 		sections.byName = make(map[string]*dwarfSection)
 	}
 	out := sections.byName[name]
 	if out == nil {
-		out = &dwarfSection{name: name}
+		out = &dwarfSection{name: name, data: make([]byte, 0, sections.capacity[name])}
 		sections.byName[name] = out
 		sections.ordered = append(sections.ordered, out)
 	}
-	alignment := max(uint64(1), input.Addralign)
-	// A legacy .zdebug section has no saved uncompressed alignment.
-	if input.Name != name {
-		alignment = 1
-	}
+	alignment := dwarfSectionAlignment(input, name)
 	if alignment > 0x10000 || alignment&(alignment-1) != 0 {
 		return dwarfContribution{}, fmt.Errorf("unsupported alignment %d for %s", alignment, input.Name)
 	}
 	out.align = max(out.align, alignment)
-	if (name == ".debug_str" || name == ".debug_line_str") && input.Flags&(goelf.SHF_MERGE|goelf.SHF_STRINGS) == goelf.SHF_MERGE|goelf.SHF_STRINGS && input.Entsize == 1 && alignment == 1 {
+	merge := mergeableDWARFStrings(input, name, alignment)
+	offset := align(uint64(len(out.data)), alignment)
+	if !merge && input.Name == name && input.Flags&goelf.SHF_COMPRESSED == 0 && offset <= uint64(cap(out.data)) && input.Size <= uint64(cap(out.data))-offset {
+		out.data = out.data[:offset+input.Size]
+		if input.Size != 0 {
+			if _, err := input.ReadAt(out.data[offset:], 0); err != nil {
+				return dwarfContribution{}, fmt.Errorf("read DWARF section %s: %w", input.Name, err)
+			}
+		}
+		return dwarfContribution{output: out, offset: offset, size: input.Size}, nil
+	}
+	data, err := input.Data()
+	if err != nil {
+		return dwarfContribution{}, fmt.Errorf("read DWARF section %s: %w", input.Name, err)
+	}
+	if merge {
 		return out.mergeStrings(data)
 	}
-	offset := align(uint64(len(out.data)), alignment)
 	out.data = append(out.data, make([]byte, int(offset)-len(out.data))...)
 	out.data = append(out.data, data...)
 	return dwarfContribution{output: out, offset: offset, size: uint64(len(data))}, nil
 }
 
 func (section *dwarfSection) mergeStrings(data []byte) (dwarfContribution, error) {
-	contribution := dwarfContribution{output: section, size: uint64(len(data)), strings: []dwarfStringOffset{}}
+	contribution := dwarfContribution{output: section, size: uint64(len(data)), strings: make([]dwarfStringOffset, 0, bytes.Count(data, []byte{0}))}
 	if section.interned == nil {
 		section.interned = make(map[string]uint64)
 	}
@@ -121,7 +178,7 @@ func (sections *dwarfSections) appendTo(file *ElfFile, offset uint64) uint64 {
 
 // Unlike runtime relocations, these patch only file data. An address in a
 // PIE's DWARF is image-relative; the debugger applies the process load bias.
-func relocateDWARF(obj dynamicObject, definitions map[string]*linkSymbol, tls *ElfProg) error {
+func relocateDWARF(obj dynamicObject, definitions map[string]*linkSymbol, tls *ElfProg, scratch *[]byte) error {
 	if len(obj.dwarf) == 0 {
 		return nil
 	}
@@ -136,7 +193,19 @@ func relocateDWARF(obj dynamicObject, definitions map[string]*linkSymbol, tls *E
 		if int(rel.Link) != obj.symtab {
 			return fmt.Errorf("unexpected symbol table for %s", rel.Name)
 		}
-		data, err := rel.Data()
+		var data []byte
+		var err error
+		if rel.Flags&goelf.SHF_COMPRESSED == 0 && rel.Size <= 1<<20 {
+			if uint64(cap(*scratch)) < rel.Size {
+				*scratch = make([]byte, 0, rel.Size)
+			}
+			data = (*scratch)[:rel.Size]
+			if len(data) != 0 {
+				_, err = rel.ReadAt(data, 0)
+			}
+		} else {
+			data, err = rel.Data()
+		}
 		if err != nil {
 			return fmt.Errorf("read %s: %w", rel.Name, err)
 		}
