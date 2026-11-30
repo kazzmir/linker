@@ -339,7 +339,7 @@ func CreateExecutableWithOptions(inputs []*goelf.File, options ExecutableOptions
         dynamic = dynamic || input.Type == goelf.ET_DYN
     }
     first := inputs[0]
-    if dynamic || first.Machine == goelf.EM_ARM || first.Class == goelf.ELFCLASS64 && (first.Machine == goelf.EM_X86_64 || first.Machine == goelf.EM_AARCH64) && first.Data == goelf.ELFDATA2LSB {
+    if dynamic || first.Machine == goelf.EM_ARM || first.Machine == goelf.EM_386 || first.Class == goelf.ELFCLASS64 && (first.Machine == goelf.EM_X86_64 || first.Machine == goelf.EM_AARCH64) && first.Data == goelf.ELFDATA2LSB {
         return createELFExecutable(inputs, options, dynamic)
     }
     return createStaticExecutable(inputs)
