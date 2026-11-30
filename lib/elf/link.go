@@ -328,7 +328,8 @@ const X86_64_NOP = 0x90
 // strong reference from a regular object.
 // RPaths are joined with colons and emitted as DT_RUNPATH, or as DT_RPATH
 // when DisableNewDTags is set. NoRELRO disables read-only-after-relocation
-// protection for dynamically loaded executables.
+// protection for dynamically loaded executables. BuildID asks LinkExecutable
+// to include a GNU build ID note when writing the executable.
 type ExecutableOptions struct {
     Interpreter     string
     LibraryPaths    map[*goelf.File]string
@@ -339,6 +340,7 @@ type ExecutableOptions struct {
     RPaths          []string
     DisableNewDTags bool
     NoRELRO         bool
+    BuildID         bool
 }
 
 func CreateExecutable(inputs []*goelf.File) (*ElfFile, error) {
